@@ -5,12 +5,22 @@
 import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 import { SYSTEM } from "../application/actor.js";
+import { DnsSyncService } from "../application/dns-sync.js";
 import { DuplicateError, NotFoundError, ValidationError } from "../application/errors.js";
 import { type ImportPlan, LegacyImportService } from "../application/legacy-import.js";
-import { type Clock, type PasswordHasher, systemClock } from "../application/ports.js";
+import {
+  type Clock,
+  type DnsProvider,
+  type PasswordHasher,
+  systemClock,
+} from "../application/ports.js";
 import { UserService } from "../application/user-service.js";
 import { ConfigError, type Environment, loadConfig, type ReadFile } from "../config.js";
-import { DNS_PROVIDER_NAMES, type DnsProviderName } from "../domain/entities.js";
+import {
+  DNS_PROVIDER_NAMES,
+  type DnsProviderName,
+  type ManagedDomain,
+} from "../domain/entities.js";
 import { createUlidGenerator } from "../domain/ulid.js";
 import { createPasswordHasher } from "../infrastructure/crypto/password.js";
 import { generatePassword } from "../infrastructure/crypto/tokens.js";
@@ -18,6 +28,7 @@ import { Database } from "../infrastructure/db/database.js";
 import { MIGRATIONS } from "../infrastructure/db/migrations/index.js";
 import { migrate } from "../infrastructure/db/migrator.js";
 import { createRepositories } from "../infrastructure/db/repositories/index.js";
+import { HetznerCloudProvider } from "../infrastructure/dns/hetzner-cloud.js";
 import {
   LegacyDatabaseError,
   readLegacyDatabase,
@@ -39,6 +50,11 @@ Commands:
       with --provider (default hetzner). It can run again: existing hosts get
       the legacy address, TTL and password; nothing is created twice.
       --dry-run only shows what would happen.
+  dns:check
+      Compares the records of all hosts and CNAMEs with Hetzner without
+      changing anything, whatever DDNS_PROVIDER_MODE says (needs
+      DDNS_HETZNER_API_TOKEN). Exit code 0: all match, 3: differences,
+      1: a zone could not be read.
   help
       Shows this text.
 
@@ -52,9 +68,11 @@ export interface CliIo {
   readonly clock?: Clock;
   readonly passwordHasher?: PasswordHasher;
   readonly newPassword?: () => string;
+  /** Replaces DNS providers (tests); otherwise Hetzner is built from the token. */
+  readonly dnsProviders?: Partial<Record<DnsProviderName, DnsProvider>>;
 }
 
-const COMMANDS = ["user:create", "user:reset-password", "import-legacy"] as const;
+const COMMANDS = ["user:create", "user:reset-password", "import-legacy", "dns:check"] as const;
 type Command = (typeof COMMANDS)[number];
 
 /** Runs one command; returns the process exit code. */
@@ -87,13 +105,37 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     migrate(db, MIGRATIONS, () => clock.now());
     const repositories = createRepositories(db, clock);
     const passwordHasher = io.passwordHasher ?? createPasswordHasher();
+    const newId = createUlidGenerator(() => clock.now(), randomBytes);
+
+    if (args.command === "dns:check") {
+      const hetzner =
+        io.dnsProviders?.hetzner ??
+        (config.hetznerApiToken === undefined
+          ? undefined
+          : new HetznerCloudProvider({ token: config.hetznerApiToken }));
+      if (hetzner === undefined) {
+        throw new ValidationError("dns:check needs DDNS_HETZNER_API_TOKEN");
+      }
+      return await checkDns(
+        new DnsSyncService({
+          repositories,
+          providers: new Map([["hetzner", hetzner]]),
+          mode: "live",
+          clock,
+          newId,
+          logger: createLogger("silent"),
+        }),
+        repositories.domains.list(),
+        io.out,
+      );
+    }
 
     if (args.command === "import-legacy") {
       const importer = new LegacyImportService({
         repositories,
         passwordHasher,
         clock,
-        newId: createUlidGenerator(() => clock.now(), randomBytes),
+        newId,
       });
       const plan = await importer.plan(legacy as NonNullable<typeof legacy>, {
         zones: args.zones,
@@ -158,6 +200,41 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   }
 }
 
+const CHECK_MARKS = { ok: "=", missing: "+", different: "~", extra: "?" } as const;
+
+/** Prints the comparison with the provider; returns the exit code. */
+async function checkDns(
+  dnsSync: DnsSyncService,
+  domains: readonly ManagedDomain[],
+  out: (line: string) => void,
+): Promise<number> {
+  for (const domain of domains.filter((d) => d.provider !== "hetzner")) {
+    out(`! domain ${domain.fqdn} uses the ${domain.provider} provider and is not checked`);
+  }
+  const report = await dnsSync.compare();
+  for (const record of report.records) {
+    const mark = CHECK_MARKS[record.status];
+    const detail =
+      record.status === "ok"
+        ? (record.expected as string)
+        : record.status === "missing"
+          ? `missing, would write ${record.expected}`
+          : record.status === "different"
+            ? `found ${record.actual}, would write ${record.expected}`
+            : `found ${record.actual}, not managed by ddns-manager (left alone)`;
+    out(`${mark} ${record.type} ${record.name}: ${detail}`);
+  }
+  for (const failure of report.failures) {
+    out(`! zone ${failure.zone}: ${failure.message}`);
+  }
+  const matching = report.records.filter((record) => record.status === "ok").length;
+  out(
+    `${matching} of ${report.records.length} record set(s) match; ${report.failures.length} zone(s) could not be read.`,
+  );
+  if (report.failures.length > 0) return 1;
+  return matching === report.records.length ? 0 : 3;
+}
+
 /** One line per planned change, then the notes. */
 function describePlan(plan: ImportPlan, out: (line: string) => void): void {
   for (const domain of plan.domains) {
@@ -197,6 +274,7 @@ type CommandArgs =
       readonly admin: boolean;
     }
   | { readonly command: "user:reset-password"; readonly username: string }
+  | { readonly command: "dns:check" }
   | {
       readonly command: "import-legacy";
       readonly path: string;
@@ -225,6 +303,10 @@ function parseCommand(command: Command, args: readonly string[]): CommandArgs {
     throw new Error(`Unexpected arguments: ${positionals.slice(1).join(" ")}`);
   }
   const [first] = positionals;
+  if (command === "dns:check") {
+    if (first !== undefined) throw new Error(`Unexpected arguments: ${first}`);
+    return { command };
+  }
   if (first === undefined) {
     throw new Error(`${command} needs ${command === "import-legacy" ? "a path" : "a username"}.`);
   }

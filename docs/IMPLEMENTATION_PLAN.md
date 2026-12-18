@@ -190,16 +190,16 @@ Notes (M7b):
 - Changing a domain's provider stops tracking its records at the old provider instead of deleting them there (switching to "dry run" must never wipe live DNS); the new `domain.updated` event then writes all records of the domain at the new provider.
 - Pages rendered in answer to a post (a new secret, a form with errors) send `HX-Push-Url: false`, so a reload never asks for a POST-only URL; unknown paths get an HTML 404 page in the browser.
 
-### M8 – Migration and deployment
+### M8 – Migration and deployment ✅
 
 M8 is split in two pull requests: **M8a** (the import) and **M8b** (deployment on srv5).
 
 - [x] (M8a) CLI `import-legacy`: reads the Go database read-only, creates domains (mapping `dyndns.ma-it.net` → Hetzner zone `ma-it.net`), splits `ip` by family, hashes plain-text passwords, carries over CNAMEs and logs; idempotent, with `--dry-run`
-- [ ] (M8b) Target `docker-compose.yml` for srv5 (see section 3)
-- [ ] (M8b) BIND as its own container with the existing configuration
-- [ ] (M8b) IPv6 for `proxy-web`, including passing on the real client address
-- [ ] (M8b) Operations guide: deployment, backup/restore, rollback, token rotation
-- [ ] (M8b) Shadow operation that checks the imported names against Hetzner (see the note below)
+- [x] (M8b) Target compose file for srv5: [`deploy/srv5`](../deploy/srv5)
+- [x] (M8b) BIND as its own container with the existing configuration
+- [x] (M8b) IPv6 for `proxy-web`, including passing on the real client address (steps in the operations guide; applied on srv5 by the operator)
+- [x] (M8b) Operations guide: deployment, backup/restore, rollback, token rotation ([OPERATIONS.md](OPERATIONS.md))
+- [x] (M8b) Shadow operation that checks the imported names against Hetzner: CLI `dns:check`
 
 Notes (M8a):
 
@@ -209,7 +209,16 @@ Notes (M8a):
 - A domain without a usable `--zone` stops the import as a whole; otherwise its log entries would be imported without their hosts for good.
 - A legacy host whose address is not public (e.g. a private LAN address that was reported) gets "allow private addresses", so its next update is not refused.
 - Rows that cannot be imported are skipped with a note: no password, invalid names, a name or update username already in use, a CNAME whose target was not imported.
-- Open for M8b: in `DDNS_PROVIDER_MODE=dry-run` every domain goes to the dry-run provider, so the reconciler does not read Hetzner. Step 3 of section 3.2 needs a read-only comparison against Hetzner (e.g. a `dns:check` command or a read-only provider mode) to show that the name mapping matches the existing records.
+- In `DDNS_PROVIDER_MODE=dry-run` every domain goes to the dry-run provider, so the reconciler does not read Hetzner. M8b adds `dns:check` for the comparison.
+
+Notes (M8b):
+
+- `dns:check` uses the new `DnsSyncService.compare`: one list call per zone, no writes, no changes to `sync_state`. It reports matching, missing and different record sets, plus record sets at a managed name that ddns-manager would leave alone (`extra`, e.g. an AAAA set by hand).
+- The compose file lives in its own directory (`/opt/docker/ddns-manager`, project `ddns-manager`) instead of replacing the old one: both stacks can run side by side during shadow operation, and the old one stays untouched for a rollback. BIND has the compose profile `dns`, so it only starts after the old container has released port 53.
+- No infrastructure details in the repository: listen addresses, the proxy subnets and the BIND options and zones stay on the server (`.env`, copied configuration files).
+- The existing BIND configuration was checked with `named-checkconf` and a test start of the ISC image (BIND 9.20; the old container runs 9.18): no errors, no obsolete options. The ISC image runs as uid 53, so the zone directory starts empty and is transferred again.
+- IPv6 at the proxy: nginx-proxy's template reads `ENABLE_IPV6` from the docker-gen container, not from the web container. The guide asks to check afterwards that IPv6 clients arrive with their real address, because `realip.conf` trusts the Docker range with `X-Forwarded-For`.
+- During shadow operation the pilot stays in `dry-run`: in `live` mode the new reconciler and the old middleware would overwrite each other. Writing to Hetzner is checked right after the cutover.
 
 ### M9 – Hardening and release 1.0
 
@@ -222,7 +231,9 @@ Notes (M8a):
 
 ## 3. Migration and cutover on srv5
 
-### 3.1 Target layout of `/opt/docker/dyndns` (sketch)
+### 3.1 Target layout (sketch)
+
+Implemented in [`deploy/srv5`](../deploy/srv5) and described in [OPERATIONS.md](OPERATIONS.md); it differs from this sketch in its own directory `/opt/docker/ddns-manager` and the compose profile `dns` for BIND.
 
 ```yaml
 services:
@@ -272,7 +283,7 @@ The Hetzner token moves from `.env` into a secret file. The BIND image's layout 
 
 1. **Backup:** archive `/opt/docker/dyndns` (compose file, `.env`, `ddns.db`, `bind-data`) and export the Hetzner zone `ma-it.net`.
 2. **Test BIND first:** start the new BIND container on an alternate port and verify that the internal zones (`*.ma-it.lan`, reverse zones) transfer and that recursion from the internal networks works. The zone `dyndns.ma-it.net` is not carried over (see decision 1).
-3. **Shadow operation:** run `ddns-manager` under a temporary vhost (e.g. `dyndns-next.ma-it.net`), import a copy of the legacy database, `DDNS_PROVIDER_MODE=dry-run`. The reconciler only reads from Hetzner and shows whether the name mapping matches the existing records exactly.
+3. **Shadow operation:** run `ddns-manager` under a temporary vhost (e.g. `dyndns-next.ma-it.net`), import a copy of the legacy database, `DDNS_PROVIDER_MODE=dry-run`. `dns:check` reads from Hetzner and shows whether the name mapping matches the existing records exactly.
 4. **Pilot:** create a test host `test.dyndns.ma-it.net` in live mode and verify updates over IPv4 and IPv6 as well as webhooks to a test receiver.
 5. **Cutover** (maintenance window of about 15 min):
    1. Stop `ddns`, `application` and `application-builder` (do not remove them)

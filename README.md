@@ -9,7 +9,7 @@ It replaces a [docker-ddns-server](https://github.com/benjaminbear/docker-ddns-s
 - Event-driven sync to Hetzner Cloud DNS, plus signed webhooks on every change
 - Fully unit-tested, with coverage gates enforced in CI
 
-> **Status:** milestones M0–M7 and the first half of M8 are done (foundation, domain core, persistence, update API, DNS sync to Hetzner, webhooks, users and sign-in, admin UI, import from docker-ddns-server). Deployment on srv5 follows in M8b.
+> **Status:** milestones M0–M8 are done (foundation, domain core, persistence, update API, DNS sync to Hetzner, webhooks, users and sign-in, admin UI, import from docker-ddns-server, deployment files and operations guide). Hardening and release 1.0 follow in M9.
 > The DynDNS features follow in the next milestones, see the [implementation plan](docs/IMPLEMENTATION_PLAN.md).
 
 ## Quick start
@@ -114,6 +114,8 @@ docker compose run --rm -v "$PWD/ddns.db.copy:/import/ddns.db:ro" ddns-manager \
 - The import can run again, e.g. right before the switch: existing hosts get the legacy TTL, and the legacy address if it is newer than the one here. The legacy password replaces the update secret only if that secret came from an import, not if it was made in the new UI. Other settings changed in the new UI (owner, description, address families) stay. Update log entries are imported only once and appear in the update log at their original time.
 - Every change goes through the outbox like a change in the UI, so the DNS sync and webhooks see it; addresses that were in use but are not public get "allow private addresses" set.
 
+`dns:check` then compares the records of all hosts and CNAMEs with Hetzner without changing anything, also in `DDNS_PROVIDER_MODE=dry-run`. It needs `DDNS_HETZNER_API_TOKEN`; exit code `0` means everything matches. The whole migration is described in the [operations guide](docs/OPERATIONS.md).
+
 ## Webhooks
 
 Endpoints receive the events they subscribe to as signed `POST` requests following the [Standard Webhooks](https://www.standardwebhooks.com) specification, with retries and a delivery log. Private targets and plain HTTP are blocked unless allowed by `DDNS_WEBHOOK_ALLOWED_TARGETS`. Details, payloads and an example receiver: [docs/WEBHOOKS.md](docs/WEBHOOKS.md). Endpoints are managed in the admin UI under Webhooks.
@@ -137,6 +139,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for conventions.
 - [Concept](docs/CONCEPT.md) – analysis of the current system, architecture, data model, security, testing strategy
 - [Implementation plan](docs/IMPLEMENTATION_PLAN.md) – milestones, migration and cutover, risks, open decisions
 - [Webhooks](docs/WEBHOOKS.md) – events, delivery, signature verification with an example receiver, SSRF protection
+- [Operations](docs/OPERATIONS.md) – deployment on srv5, shadow operation, cutover, rollback, IPv6 at the proxy, backups, secret rotation
 
 ## License
 

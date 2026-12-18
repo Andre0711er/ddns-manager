@@ -55,6 +55,33 @@ export interface RecordFailure {
   readonly message: string;
 }
 
+/** How a record set at the provider compares with what the database wants. */
+export type RecordStatus = "ok" | "missing" | "different" | "extra";
+
+export interface RecordComparison {
+  readonly provider: DnsProviderName;
+  readonly zone: string;
+  readonly name: string;
+  readonly type: RecordSet["type"];
+  /** `ok`: as wanted; `missing`/`different`: would be written; `extra`: at a managed name, not wanted. */
+  readonly status: RecordStatus;
+  /** As the database wants it, e.g. `203.0.113.7 (ttl 60)`; `null` for `extra`. */
+  readonly expected: string | null;
+  /** As found at the provider; `null` for `missing`. */
+  readonly actual: string | null;
+}
+
+export interface CompareReport {
+  /** Sorted by zone, name and type. */
+  readonly records: readonly RecordComparison[];
+  /** Zones that could not be listed. */
+  readonly failures: readonly {
+    readonly provider: DnsProviderName;
+    readonly zone: string;
+    readonly message: string;
+  }[];
+}
+
 /** Some record sets could not be synced; the others were. */
 export class DnsSyncError extends Error {
   readonly failures: readonly RecordFailure[];
@@ -192,6 +219,77 @@ export class DnsSyncService {
         throw new DnsSyncError(failures, retryAfterMs);
       }
     });
+  }
+
+  /**
+   * Compares every zone of the domains with the provider (one list call per
+   * zone) without changing anything, e.g. to check imported data before going
+   * live. Record sets of other names in the zone are not looked at.
+   */
+  async compare(signal?: AbortSignal): Promise<CompareReport> {
+    const records: RecordComparison[] = [];
+    const failures: { provider: DnsProviderName; zone: string; message: string }[] = [];
+    for (const [providerName, provider] of this.#deps.providers) {
+      const zones = new Set(
+        this.#deps.repositories.domains
+          .list()
+          .filter((domain) => this.#providerOf(domain) === providerName)
+          .map((domain) => domain.zone),
+      );
+      for (const zone of [...zones].sort()) {
+        let actual: RecordSet[];
+        try {
+          actual = await provider.list(zone, signal);
+        } catch (error) {
+          if (signal?.aborted === true) throw error;
+          failures.push({ provider: providerName, zone, message: messageOf(error) });
+          continue;
+        }
+        const desired = this.#desiredForZone(providerName, zone);
+        const actualByKey = new Map(actual.map((set) => [`${set.name} ${set.type}`, set]));
+        const desiredKeys = new Set<string>();
+        const entry = (
+          name: string,
+          type: RecordSet["type"],
+          status: RecordStatus,
+          expected: RecordSet | undefined,
+          found: RecordSet | undefined,
+        ): RecordComparison => ({
+          provider: providerName,
+          zone,
+          name,
+          type,
+          status,
+          expected: expected === undefined ? null : describeRecordSet(expected),
+          actual: found === undefined ? null : describeRecordSet(found),
+        });
+        for (const { recordSet } of desired) {
+          const key = `${recordSet.name} ${recordSet.type}`;
+          desiredKeys.add(key);
+          const found = actualByKey.get(key);
+          const status =
+            found === undefined
+              ? "missing"
+              : diffRecordSets([recordSet], [found]).length === 0
+                ? "ok"
+                : "different";
+          records.push(entry(recordSet.name, recordSet.type, status, recordSet, found));
+        }
+        const managed = this.#managedNames(providerName, zone);
+        for (const set of actual) {
+          if (managed.has(set.name) && !desiredKeys.has(`${set.name} ${set.type}`)) {
+            records.push(entry(set.name, set.type, "extra", undefined, set));
+          }
+        }
+      }
+    }
+    records.sort(
+      (a, b) =>
+        a.zone.localeCompare(b.zone) ||
+        a.name.localeCompare(b.name) ||
+        a.type.localeCompare(b.type),
+    );
+    return { records, failures };
   }
 
   /**
@@ -348,6 +446,26 @@ export class DnsSyncService {
     }
     const all = [...tasks.values()];
     return [...all.filter((t) => t.recordSet === null), ...all.filter((t) => t.recordSet !== null)];
+  }
+
+  /** Names of the hosts and CNAMEs (and their wildcards) of the provider's domains in `zone`. */
+  #managedNames(provider: DnsProviderName, zone: string): Set<string> {
+    const { domains, hosts, cnames } = this.#deps.repositories;
+    const inZone = new Map(
+      domains
+        .list()
+        .filter((domain) => domain.zone === zone && this.#providerOf(domain) === provider)
+        .map((domain) => [domain.id, domain]),
+    );
+    const names = new Set<string>();
+    for (const entry of [...hosts.list(), ...cnames.list()]) {
+      const domain = inZone.get(entry.domainId);
+      if (domain !== undefined) {
+        names.add(entry.fqdn);
+        if (domain.allowWildcard) names.add(wildcardName(entry.fqdn));
+      }
+    }
+    return names;
   }
 
   /** Names of the hosts and CNAMEs of a domain. */

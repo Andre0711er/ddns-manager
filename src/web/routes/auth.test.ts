@@ -1,73 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { createTestDatabase } from "../../../test/helpers/database.js";
-import { fastHasher } from "../../../test/helpers/hasher.js";
-import { createTestLogger } from "../../../test/helpers/logger.js";
-import { AuthService, type LoginLimits } from "../../application/auth-service.js";
-import { tokenService } from "../../infrastructure/crypto/tokens.js";
-import { createApp } from "../app.js";
-import { createAuthRoutes, MAX_FORM_BYTES } from "./auth.js";
-
-const ORIGIN = "https://dyndns.example.com";
-const PASSWORD = "correct horse battery staple";
-const SAME_ORIGIN = { origin: ORIGIN, "sec-fetch-site": "same-origin" };
+import { createWebTest, ORIGIN, PASSWORD, SAME_ORIGIN } from "../../../test/helpers/web.js";
+import type { LoginLimits } from "../../application/auth-service.js";
+import { MAX_FORM_BYTES } from "../ui.js";
 
 async function setup({
   secure = true,
   mustChangePassword = false,
   limits = {} as Partial<LoginLimits>,
 } = {}) {
-  const test = createTestDatabase();
-  const { logger, entries } = createTestLogger();
-  const auth = new AuthService({
-    repositories: test.repositories,
-    passwordHasher: fastHasher,
-    tokens: tokenService,
-    clock: test.clock,
-    logger,
-    sessions: { idleTimeoutMs: 1_800_000, maxAgeMs: 43_200_000 },
-    limits,
-  });
-  const user = test.repositories.users.create({
-    username: "admin",
-    email: null,
-    passwordHash: await fastHasher.hash(PASSWORD),
-    role: "admin",
-    mustChangePassword,
-  });
-  const app = createApp({
-    logger,
-    routes: [
-      createAuthRoutes({
-        auth,
-        origin: ORIGIN,
-        trustedProxies: [],
-        secureCookies: secure,
-        sessionMaxAgeMs: 43_200_000,
-        getPeerAddress: () => "9.9.9.9",
-      }),
-    ],
-  });
-  const cookieName = secure ? "__Host-session" : "ddns_session";
-
-  const form = (fields: Record<string, string>) => new URLSearchParams(fields).toString();
-  const post = (
-    path: string,
-    fields: Record<string, string>,
-    headers: Record<string, string> = {},
-  ) =>
-    app.request(path, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded", ...SAME_ORIGIN, ...headers },
-      body: form(fields),
-    });
-  const signIn = async () => {
-    const res = await post("/login", { login: "admin", password: PASSWORD });
-    const token = /=([^;]+)/.exec(res.headers.get("set-cookie") ?? "")?.[1] as string;
-    const cookie = `${cookieName}=${token}`;
-    const csrf = (auth.authenticate(token)?.session.csrfToken ?? "") as string;
-    return { res, token, cookie, csrf };
-  };
-  return { ...test, app, auth, user, post, signIn, entries, cookieName };
+  const web = await createWebTest({ secure, limits });
+  const user = await web.createUser("admin", "admin", mustChangePassword);
+  return { ...web, user };
 }
 
 describe("sign-in pages", () => {
@@ -81,7 +24,9 @@ describe("sign-in pages", () => {
     expect(login.status).toBe(200);
     expect(login.headers.get("cache-control")).toBe("no-store");
     expect(login.headers.get("content-security-policy")).toContain("default-src 'self'");
-    expect(await login.text()).toContain('<form method="post" action="/login">');
+    expect(await login.text()).toContain(
+      '<form class="stack" method="post" action="/login" hx-boost="false">',
+    );
   });
 
   it("signs in with a secure session cookie and shows the start page", async () => {
@@ -94,7 +39,7 @@ describe("sign-in pages", () => {
       /^__Host-session=[\w-]{43}; Max-Age=43200; Path=\/; HttpOnly; Secure; SameSite=Lax$/,
     );
     const home = await app.request("/", { headers: { cookie } });
-    expect(await home.text()).toContain("Signed in as <strong>admin</strong> (admin).");
+    expect(await home.text()).toContain("<h1>Dashboard</h1>");
     const login = await app.request("/login", { headers: { cookie } });
     expect([login.status, login.headers.get("location")]).toEqual([303, "/"]);
   });

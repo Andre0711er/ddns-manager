@@ -74,6 +74,13 @@ export class SqliteSyncStateRepository implements SyncStateRepository {
     );
   }
 
+  untrack(provider: DnsProviderName, recordName: string): number {
+    return this.db.run(
+      "DELETE FROM sync_state WHERE provider = :provider AND record_name = :recordName",
+      { provider, recordName },
+    ).changes;
+  }
+
   forget(key: RecordKey): boolean {
     return (
       this.db.run(

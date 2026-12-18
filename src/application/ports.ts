@@ -14,6 +14,7 @@ import type {
   SyncState,
   SyncStatus,
   UpdateLogEntry,
+  UpdateLogResult,
   User,
   Webhook,
   WebhookDelivery,
@@ -115,12 +116,20 @@ export interface NewDomain {
   readonly allowWildcard: boolean;
 }
 
+export interface DomainChanges {
+  readonly provider?: DnsProviderName;
+  readonly defaultTtl?: number;
+  readonly allowWildcard?: boolean;
+}
+
 export interface DomainRepository {
   /** @throws DuplicateError if the FQDN exists. */
   create(domain: NewDomain): ManagedDomain;
   findById(id: number): ManagedDomain | null;
   findByFqdn(fqdn: string): ManagedDomain | null;
   list(): ManagedDomain[];
+  /** The zone and FQDN never change; records would be orphaned. @throws NotFoundError */
+  update(id: number, changes: DomainChanges): ManagedDomain;
   /** @throws InUseError if hosts or CNAMEs still belong to the domain. */
   delete(id: number): boolean;
 }
@@ -200,10 +209,20 @@ export interface CnameRepository {
 
 export type NewUpdateLogEntry = Omit<UpdateLogEntry, "id" | "at">;
 
+export interface UpdateLogQuery {
+  readonly hostId?: number;
+  /** Only entries of these hosts (an empty list gives none). */
+  readonly hostIds?: readonly number[];
+  readonly result?: UpdateLogResult;
+  /** Only entries older than this one (paging). */
+  readonly beforeId?: number;
+  readonly limit: number;
+}
+
 export interface UpdateLogRepository {
   append(entry: NewUpdateLogEntry): UpdateLogEntry;
   /** Newest first. */
-  listRecent(options: { readonly hostId?: number; readonly limit: number }): UpdateLogEntry[];
+  listRecent(query: UpdateLogQuery): UpdateLogEntry[];
   /** Deletes entries older than `cutoff` (ISO); returns the number deleted. */
   deleteBefore(cutoff: string): number;
 }
@@ -249,6 +268,11 @@ export interface SyncStateRepository {
   setDesired(key: RecordKey, zone: string, desiredValue: string | null): void;
   markSynced(key: RecordKey, syncedValue: string | null): void;
   markFailed(key: RecordKey, error: string): void;
+  /**
+   * Stops tracking a name at a provider (all record types), without touching
+   * the records there; returns how many rows were removed.
+   */
+  untrack(provider: DnsProviderName, recordName: string): number;
   /** Deletes the row once the record set is neither wanted nor present; returns whether it did. */
   forget(key: RecordKey): boolean;
   find(key: RecordKey): SyncState | null;

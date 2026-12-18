@@ -76,6 +76,14 @@ export const EVENT_SCHEMAS = {
     actor,
   }),
   "host.deleted": z.object({ fqdn, actor }),
+  /** Provider, default TTL or wildcards of a domain changed; its records are synced again. */
+  "domain.updated": z.object({
+    fqdn,
+    changes: z
+      .record(z.string().min(1), z.object({ old: z.json(), new: z.json() }))
+      .refine((changes) => Object.keys(changes).length > 0, "must contain at least one change"),
+    actor,
+  }),
   "cname.created": z.object({ fqdn, target: fqdn, ttl, actor }),
   "cname.deleted": z.object({ fqdn, target: fqdn, actor }),
   "sync.failed": z.object({

@@ -15,15 +15,17 @@
     "cli": "node dist/cli/main.js",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
+    "htmx:check": "upgrade-check src public",
     "format": "biome check --write .",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "check": "npm run lint && npm run typecheck && npm run test:coverage"
+    "check": "npm run lint && npm run htmx:check && npm run typecheck && npm run test:coverage"
   },
   "dependencies": {
     "@hono/node-server": "2.1.13",
     "hono": "5.0.3",
+    "htmx.org": "4.0.2",
     "pino": "10.4.0",
     "zod": "4.6.7"
   },

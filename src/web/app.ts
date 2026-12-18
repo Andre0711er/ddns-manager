@@ -14,6 +14,11 @@ export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
   "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
 };
 
+/** For browsers: a plain page instead of JSON (no stylesheet, so it needs nothing else). */
+const NOT_FOUND_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Not found · ddns-manager</title></head>
+<body><h1>Not found</h1><p>This page does not exist. <a href="/">Back to the start page</a></p></body></html>`;
+
 /** A dependency the app needs to serve traffic, e.g. the database. */
 export interface ReadinessCheck {
   readonly name: string;
@@ -60,7 +65,11 @@ export function createApp({ logger, readinessChecks = [], routes = [] }: AppDepe
     app.route("/", route);
   }
 
-  app.notFound((c) => c.json({ error: "not_found" }, 404));
+  app.notFound((c) =>
+    (c.req.header("accept") ?? "").includes("text/html")
+      ? c.html(NOT_FOUND_PAGE, 404)
+      : c.json({ error: "not_found" }, 404),
+  );
 
   app.onError((error, c) => {
     logger.error({ err: error, method: c.req.method, path: c.req.path }, "unhandled error");

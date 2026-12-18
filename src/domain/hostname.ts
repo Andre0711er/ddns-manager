@@ -17,6 +17,23 @@ export type HostnameError =
   | "numeric_tld"
   | "invalid_idn";
 
+const HOSTNAME_ERROR_MESSAGES: Readonly<Record<HostnameError, string>> = {
+  empty: "the name is empty",
+  too_long: "the name is longer than 253 characters",
+  not_fully_qualified: "the name needs at least two labels, e.g. example.com",
+  empty_label: "the name contains an empty label (two dots in a row?)",
+  label_too_long: "a label is longer than 63 characters",
+  invalid_characters: "only letters, digits and hyphens are allowed",
+  hyphen_at_edge: "a label must not start or end with a hyphen",
+  numeric_tld: "the last label must not be numeric",
+  invalid_idn: "the internationalized name is not valid",
+};
+
+/** A sentence for users about why a name was rejected. */
+export function describeHostnameError(error: HostnameError): string {
+  return HOSTNAME_ERROR_MESSAGES[error];
+}
+
 const LABEL_CHARS = /^[a-z0-9-]+$/;
 const NUMERIC = /^\d+$/;
 

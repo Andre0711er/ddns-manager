@@ -205,6 +205,7 @@ sequenceDiagram
 | `host.ip_changed` | Update API with a new IPv4/IPv6 | `fqdn`, `ipv4.old/new`, `ipv6.old/new`, `ttl`, `source`, `callerIp` |
 | `host.created` / `host.updated` / `host.deleted` | Admin UI | `fqdn`, changed fields (without secrets), `actor` |
 | `cname.created` / `cname.deleted` | Admin UI | `fqdn`, `target` |
+| `domain.updated` | Admin UI (provider, default TTL, wildcards) | `fqdn`, changed fields, `actor` |
 | `sync.failed` | Provider error after retries | `fqdn`, `recordType`, `provider`, `error`, `attempts` |
 | `dns.drift_detected` | Reconciler | `fqdn`, `recordType`, `expected`, `expectedTtl`, `actual`, `actualTtl` |
 | `webhook.test` | "Send test" button | – |
@@ -324,16 +325,16 @@ interface DnsProvider {
 
 **Principles**
 
-- Server-rendered (Hono JSX) with **progressive enhancement**: forms are regular `<form method="post">` elements, and `hx-boost:inherited` on `<body>` turns them into partial requests. Everything keeps working without JavaScript.
+- Server-rendered (an escaping `html` template tag instead of JSX, so there is no build step) with **progressive enhancement**: forms are regular `<form method="post">` elements, and `hx-boost:inherited` on `<body>` turns them into partial requests. Everything keeps working without JavaScript.
 - **htmx 4 specifics that shape the design:**
   - **Explicit inheritance:** `hx-boost`, `hx-target` and `hx-headers` need `:inherited`, otherwise they do not apply to child elements.
   - **Error responses are swapped by default:** validation errors come back as HTTP 422 with the form partial and appear right at the field. The target can be set per status via `hx-status:422`.
   - **History re-fetches instead of using localStorage snapshots:** every URL pushed to history returns a full page. The server distinguishes via the `HX-Request-Type` header (`partial`/`full`) and sets `Vary: HX-Request`.
   - **`<hx-partial>`** to update several areas with one response (e.g. table row + toast + counter).
   - **`outerMorph`** to update rows without losing focus.
-  - **Deletion:** `hx-delete` with confirmation (`hx-confirm`) and the CSRF header instead of GET links.
+  - **Deletion:** a POST form with confirmation (`hx-confirm`) and the CSRF token instead of GET links; it also works without JavaScript.
   - **Optional live updates** via the SSE extension (`hx-sse`): incoming updates and sync status appear on the dashboard without a reload.
-- **Strict CSP:** no inline scripts, no `hx-on`, no `js:` expressions, which makes `script-src 'self'` possible. Configuration via meta tag; htmx's inline styles are disabled (to be verified against the htmx 4 docs during implementation).
+- **Strict CSP:** no inline scripts, no `hx-on`, no `js:` expressions, which makes `script-src 'self'` possible. Configuration via meta tag; htmx's injected indicator styles are turned off with `includeIndicatorCSS:false` and defined in our stylesheet instead.
 
 **Pages**
 

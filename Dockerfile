@@ -11,6 +11,7 @@ RUN npm ci --ignore-scripts
 
 COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
+COPY public ./public
 RUN npm run build && npm prune --omit=dev --ignore-scripts
 
 # --- runtime: production dependencies and compiled code only ---------------------
@@ -30,6 +31,7 @@ WORKDIR /app
 COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+COPY --from=build /app/public ./public
 
 # Application files stay owned by root; the app runs unprivileged and only writes to /data.
 # The default paths (data/ddns-manager.db, data/backups) resolve to /data via the symlink.

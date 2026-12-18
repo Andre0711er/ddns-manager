@@ -1,4 +1,5 @@
 /** Who performs an action: a signed-in user or the system itself (CLI, startup). */
+import type { EventData } from "../domain/events.js";
 import type { Role } from "../domain/users.js";
 import { ForbiddenError } from "./errors.js";
 import type { AuditLogRepository } from "./ports.js";
@@ -66,4 +67,11 @@ export function audit(
     diff,
     ip: actor.kind === "user" ? actor.ip : null,
   });
+}
+
+/** The actor as it appears in domain events. */
+export function eventActor(actor: Actor): EventData<"host.deleted">["actor"] {
+  return actor.kind === "user"
+    ? { type: "user", id: actor.userId, username: actor.username }
+    : { type: "system" };
 }

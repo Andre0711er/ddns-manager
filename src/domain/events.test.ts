@@ -43,6 +43,11 @@ const validData: { [T in EventType]: EventData<T> } = {
     actor: { type: "system" },
   },
   "host.deleted": { fqdn: "home.example.com", actor: user },
+  "domain.updated": {
+    fqdn: "dyndns.example.com",
+    changes: { provider: { old: "hetzner", new: "dry-run" } },
+    actor: user,
+  },
   "cname.created": { fqdn: "www.example.com", target: "home.example.com", ttl: 60, actor: user },
   "cname.deleted": { fqdn: "www.example.com", target: "home.example.com", actor: user },
   "sync.failed": {

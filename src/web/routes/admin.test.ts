@@ -1,12 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ip } from "../../../test/helpers/database.js";
-import { createWebTest } from "../../../test/helpers/web.js";
+import { createWebTest, PASSWORD } from "../../../test/helpers/web.js";
 import { SYSTEM } from "../../application/actor.js";
 import { ValidationError } from "../../application/errors.js";
+import { SECRET_COPY_MESSAGES } from "../../application/host-service.js";
 import { UPDATE_LOG_PAGE_SIZE } from "./admin.js";
 
-async function setup({ role = "admin" as "admin" | "user" } = {}) {
-  const web = await createWebTest();
+async function setup({ role = "admin" as "admin" | "user", withAppSecret = true } = {}) {
+  const web = await createWebTest({ withAppSecret });
   const admin = await web.createUser("admin", "admin");
   const user = await web.createUser("owner", "user");
   const browser = await web.signIn(role === "admin" ? "admin" : "owner");
@@ -165,6 +166,11 @@ describe("hosts", () => {
     expect(page).toContain(`<code id="update-secret" class="secret">${SECRET}</code>`);
     expect(page).toContain(`curl -4 -fsS -u &#39;home:${SECRET}&#39;`);
     expect(page).toContain("myip=&lt;ipaddr&gt;&amp;myipv6=&lt;ip6addr&gt;");
+    expect(page).toContain("this page can be shown again from the host page");
+    expect(page).toContain('<pre id="script-curl" tabindex="0"');
+    expect(page).toContain(
+      '<button type="button" data-download="script-powershell" data-filename="ddns-update-home.dyndns.example.com.ps1">Download</button>',
+    );
     expect(hosts.list(SYSTEM)[0]).toMatchObject({
       ownerUserId: user.id,
       description: "Cellar",
@@ -723,5 +729,100 @@ describe("host views", () => {
       '<span class="badge warn">disabled</span>',
     );
     expect(await text(await browser.get("/domains"))).toContain("<td>yes</td>");
+  });
+});
+
+describe("client configuration", () => {
+  const PASSWORD_FIELD = 'name="password" type="password"';
+
+  async function withHost(options: { role?: "admin" | "user"; withAppSecret?: boolean } = {}) {
+    const web = await setup(options);
+    const { host, secret } = await web.hosts.create(SYSTEM, {
+      domainId: web.domain().id,
+      hostname: "home",
+      ownerUserId: web.user.id,
+    });
+    return { ...web, host, secret };
+  }
+
+  it("shows the scripts with the secret after the user's own password", async () => {
+    const { browser, host, secret, repositories } = await withHost({ role: "user" });
+
+    expect(await text(await browser.get(`/hosts/${host.id}`))).toContain(
+      `<a class="button" href="/hosts/${host.id}/configuration">Client configuration</a>`,
+    );
+    const form = await text(await browser.get(`/hosts/${host.id}/configuration`));
+    expect(form).toContain(PASSWORD_FIELD);
+    expect(form).not.toContain(secret);
+
+    const wrong = await browser.send(`/hosts/${host.id}/configuration`, { password: "wrong" });
+    expect(wrong.status).toBe(422);
+    const wrongPage = await wrong.text();
+    expect(wrongPage).toContain("the password is wrong");
+    expect(wrongPage).not.toContain(secret);
+
+    const shown = await browser.send(`/hosts/${host.id}/configuration`, { password: PASSWORD });
+    expect(shown.status).toBe(200);
+    expect(shown.headers.get("cache-control")).toBe("no-store");
+    expect(shown.headers.get("hx-push-url")).toBe("false");
+    const page = await shown.text();
+    expect(page).toContain("Client configuration for home.dyndns.example.com");
+    expect(page).toContain("This page shows the update secret.");
+    expect(page).toContain(`<code id="update-secret" class="secret">${secret}</code>`);
+    for (const tool of ["curl", "wget", "powershell"]) {
+      expect(page).toContain(`<pre id="script-${tool}" tabindex="0"`);
+    }
+    expect(page).toContain(`PASSWORD=&#39;${secret}&#39;`);
+    expect(repositories.auditLog.list({ limit: 1 })[0]).toMatchObject({
+      action: "host.secret_shown",
+      username: "owner",
+    });
+  });
+
+  it("explains why it cannot be shown, without asking for the password", async () => {
+    const { browser, host, repositories } = await withHost();
+    repositories.hosts.update(host.id, { updateSecretEnc: null });
+
+    const page = await text(await browser.get(`/hosts/${host.id}/configuration`));
+    expect(page).toContain(SECRET_COPY_MESSAGES["not-stored"]);
+    expect(page).not.toContain(PASSWORD_FIELD);
+
+    const posted = await browser.send(`/hosts/${host.id}/configuration`, { password: PASSWORD });
+    expect(posted.status).toBe(422);
+    expect(await posted.text()).toContain(SECRET_COPY_MESSAGES["not-stored"]);
+  });
+
+  it("is not available without an app secret", async () => {
+    const { browser, host } = await withHost({ withAppSecret: false });
+
+    expect(await text(await browser.get(`/hosts/${host.id}/configuration`))).toContain(
+      SECRET_COPY_MESSAGES["no-app-secret"],
+    );
+    const renewed = await text(await browser.send(`/hosts/${host.id}/secret`));
+    expect(renewed).toContain("This secret is shown only now.");
+  });
+
+  it("shows the error page for unexpected errors", async () => {
+    const { browser, host, hosts } = await withHost();
+    vi.spyOn(hosts, "revealSecret").mockRejectedValueOnce(new Error("disk on fire"));
+
+    const res = await browser.send(`/hosts/${host.id}/configuration`, { password: PASSWORD });
+
+    expect(res.status).toBe(500);
+    expect(await res.text()).not.toContain("disk on fire");
+  });
+
+  it("does not exist for hosts of other users", async () => {
+    const web = await setup({ role: "user" });
+    const { host } = await web.hosts.create(SYSTEM, {
+      domainId: web.domain().id,
+      hostname: "home",
+    });
+
+    expect((await web.browser.get(`/hosts/${host.id}/configuration`)).status).toBe(404);
+    const posted = await web.browser.send(`/hosts/${host.id}/configuration`, {
+      password: PASSWORD,
+    });
+    expect(posted.status).toBe(404);
   });
 });

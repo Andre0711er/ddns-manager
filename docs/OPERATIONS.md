@@ -63,6 +63,8 @@ rm data/legacy.db   # holds the plain-text passwords
 
 The old database uses a rollback journal (no `-wal` file), so a plain copy is consistent unless an update is written at that very moment; if the import reports a malformed file, copy it again.
 
+The import keeps an encrypted copy of each legacy password (the app secret is in place), so every imported host offers its update scripts under "Client configuration" right away; they replace the old scripts after the cutover. Hosts imported without the app secret get their copy at the next import run.
+
 `dns:check` reads the zone from Hetzner once and changes nothing, whatever `DDNS_PROVIDER_MODE` says. Every line should start with `=` (matches). `+` means the record would be created, `~` that it would be changed, and `?` that the zone has a record at a managed name that ddns-manager would leave alone (e.g. an AAAA set by hand). Exit code `0` means all records match.
 
 During shadow operation the old stack keeps serving clients and writing to Hetzner; ddns-manager only logs what it would write (dry run). Repeat the import before the cutover; it is safe to run again (see the README).
@@ -74,7 +76,8 @@ Stay in `dry-run` during shadow operation. In `live` mode the reconciler would w
 1. Create a test host, e.g. `test.dyndns.ma-it.net`, in the admin UI.
 2. Send updates over IPv4 and IPv6 (`curl -4`/`curl -6` to `https://dyndns-next.ma-it.net/nic/update`, or `myip`/`myipv6`). Check the answers, the update log and the log line `dry run` with the records that would be written.
 3. Add a webhook to a test receiver, use "Send test", and check that an update delivers `host.ip_changed`.
-4. Writing to Hetzner is checked right after the cutover with the same test host (step 5 there).
+4. Open "Client configuration" of the test host, run the update script that fits a test machine (curl, wget or PowerShell) and check its log file and the update log.
+5. Writing to Hetzner is checked right after the cutover with the same test host (step 5 there).
 
 ## 4. Cutover (maintenance window, about 15 minutes)
 
@@ -117,7 +120,7 @@ The old middleware then reconciles Hetzner with the old database again; the next
 
 ## 7. Backups and restore
 
-ddns-manager writes a consistent copy of its database (`VACUUM INTO`) to `data/backups/` at startup and then every 24 hours, keeping `DDNS_BACKUP_KEEP` copies (7 by default). Copy `data/backups/` off the host as part of the server backup; the copies do not contain secrets in plain text (update secrets are Argon2id hashes, webhook secrets are encrypted with the app secret). Keep `secrets/` in the server backup too: without the same app secret, webhooks cannot be delivered after a restore.
+ddns-manager writes a consistent copy of its database (`VACUUM INTO`) to `data/backups/` at startup and then every 24 hours, keeping `DDNS_BACKUP_KEEP` copies (7 by default). Copy `data/backups/` off the host as part of the server backup; the copies do not contain secrets in plain text (update secrets are Argon2id hashes plus copies encrypted with the app secret, webhook and TOTP secrets are encrypted with the app secret). Keep `secrets/` in the server backup too: without the same app secret, webhooks cannot be delivered after a restore.
 
 Restore:
 
@@ -137,7 +140,7 @@ Addresses reported after the backup are lost; the next update of each client res
 | Secret | How | Effect |
 |---|---|---|
 | Hetzner API token | Create a new token in the Hetzner console, write it to `secrets/hetzner_token`, `docker compose up -d --force-recreate ddns-manager`, check the logs, delete the old token | None; pending syncs are retried |
-| App secret (`DDNS_APP_SECRET`) | Write a new value to `secrets/app_secret` and recreate the container, then use "New secret" on every webhook and update the receivers. Users with two-factor sign-in need a reset (`user:reset-2fa <name>` or "Reset two-factor sign-in" on the user's page) and set it up again | Stored webhook and TOTP secrets cannot be decrypted with the new value, and recovery codes no longer match: deliveries fail until each webhook has a new secret, and sign-ins with two-factor sign-in fail until it is reset |
+| App secret (`DDNS_APP_SECRET`) | Write a new value to `secrets/app_secret` and recreate the container, then use "New secret" on every webhook and update the receivers. Users with two-factor sign-in need a reset (`user:reset-2fa <name>` or "Reset two-factor sign-in" on the user's page) and set it up again. To show a host's client configuration again, give it a new update secret (and update its client) | Stored webhook and TOTP secrets cannot be decrypted with the new value, and recovery codes no longer match: deliveries fail until each webhook has a new secret, and sign-ins with two-factor sign-in fail until it is reset. Clients keep working: the update API checks the hashes, only the stored copies of update secrets can no longer be shown |
 | Lost authenticator app | Sign in with a recovery code, then turn two-factor sign-in off and on again on the profile page. Without recovery codes, an administrator resets it; an administrator locked out themselves runs `user:reset-2fa <name>` | The user sets it up again |
 | Update secret of a host | Admin UI: host → "New update secret" | The client must be updated at once |
 | Admin password | Profile → "Change password"; forgotten: `user:reset-password <name>` | Ends the user's other sessions |

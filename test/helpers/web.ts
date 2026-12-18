@@ -65,6 +65,7 @@ export async function createWebTest({
     newSecret: () => `Secret${String(++secrets).padStart(26, "0")}`,
     clock: test.clock,
     newId: () => `01JFQ7Z3K2M8X4N6P9R1S${String(++ids).padStart(5, "0")}`,
+    secretBox,
   });
   const domains = new DomainService({
     repositories: test.repositories,

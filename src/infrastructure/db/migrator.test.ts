@@ -91,6 +91,7 @@ describe("migrate", () => {
       "webhook-queue",
       "audit-username",
       "two-factor",
+      "update-secret-copy",
     ]);
     expect(tables(db)).toEqual([
       "audit_log",

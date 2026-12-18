@@ -1,7 +1,10 @@
 /**
- * Ready-to-use client configurations for a host, shown once together with a
- * new update secret. All of them use the DynDNS2 endpoint `/nic/update`.
+ * Ready-to-use client configurations for a host, shown with a new update
+ * secret or after the owner confirmed their password. All of them use the
+ * DynDNS2 endpoint `/nic/update`; the full update scripts are in update-scripts.ts.
  */
+
+import { shellQuote } from "./update-scripts.js";
 
 export interface SnippetInput {
   /** Public base URL of the service, e.g. `https://dyndns.example.com`. */
@@ -16,11 +19,6 @@ export interface Snippet {
   readonly title: string;
   readonly description: string;
   readonly content: string;
-}
-
-/** Quotes a value for a POSIX shell. */
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
 export function configSnippets({ baseUrl, fqdn, username, secret }: SnippetInput): Snippet[] {

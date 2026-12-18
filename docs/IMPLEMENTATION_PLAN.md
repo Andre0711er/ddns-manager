@@ -24,6 +24,7 @@ flowchart LR
   M5 --> M7["M7 Admin UI"]
   M6 --> M7
   M7 --> M8["M8 Migration & deployment"] --> M9["M9 Hardening & release 1.0"]
+  M9 --> M10["M10 Update scripts"]
 ```
 
 | # | Milestone | Outcome | Size |
@@ -38,6 +39,7 @@ flowchart LR
 | M7 | Admin UI | All pages with htmx 4, design system | L |
 | M8 | Migration & deployment | Import, compose file for srv5, shadow operation, cutover | M |
 | M9 | Hardening & release 1.0 | Security review, accessibility, docs, `v1.0.0` | S |
+| M10 | Update scripts | Scripts for curl, wget and Windows, shown again after the password; part of 1.0 | M |
 
 M3 and M6 are independent of each other and can run in parallel.
 
@@ -230,7 +232,7 @@ M9 is split: **M9a** (hardening and tests), **M9b** (TOTP two-factor sign-in, de
 - [x] (M9b) TOTP 2FA with recovery codes, optional per user
 - [x] (M9c) Complete the docs: README (released image, command line), changelog, concept brought in line with the implementation, release process in CONTRIBUTING
 - [x] (M9c) Release workflow: tag check, image push only after all tests, GitHub release from the changelog
-- [ ] (M9c) Tag `v1.0.0` on `main` after all milestone pull requests are merged
+- [ ] (M9c) Tag `v1.0.0` on `main` after all milestone pull requests are merged (including M10)
 
 Notes (M9a):
 
@@ -256,6 +258,24 @@ Notes (M9c):
 - CI on a `v*` tag first checks that the tag matches `package.json` and that `CHANGELOG.md` has a section for it. The image is pushed only after the unit, end-to-end and accessibility tests have passed, then a GitHub release gets the changelog section as notes.
 - Dependabot (added in M9a) replaces Renovate, which never ran here: Dependabot needs no app installation. `renovate.json` is removed.
 - The concept described Hono JSX, `@node-rs/argon2` and undici's `MockAgent`; the implementation uses an escaping `html` template tag, Argon2id from `node:crypto` and an injected `fetch`. The concept's tables now say so.
+
+### M10 – Update scripts
+
+Added after M9c on request, before the `v1.0.0` tag: the update script used so far on the clients becomes part of the UI.
+
+- [x] Update scripts per host: POSIX shell with curl, POSIX shell with wget (GNU and BusyBox), PowerShell for Windows (`src/domain/update-scripts.ts`), with copy and download buttons
+- [x] Independent of the local DNS resolver: lookups at public resolvers by address, own address from DNS servers that answer with the caller's address, update to the server's address from public DNS (curl `--resolve`, `openssl s_client` as wget's fallback); each step with fallbacks
+- [x] Update only when an address differs from the published record; log file with rotation; only the address families the host has enabled
+- [x] Encrypted copy of the update secret (`hosts.update_secret_enc`, migration `0006`), written on create, new secret and legacy import
+- [x] "Client configuration" page: shows the scripts again after the user's own password (limited, one check at a time, audited as `host.secret_shown`)
+- [x] Tests: the shell scripts run in a sandbox with stubs for `dig`, `nslookup`, `curl`, `wget` and `openssl`; the PowerShell script runs with `pwsh` (preinstalled on GitHub's runners, skipped where it is missing) with stubs for `Resolve-DnsName` and `curl.exe`; the end-to-end test shows the page again and downloads a script
+
+Notes (M10):
+
+- Storing the update secret reversibly is a deliberate trade-off (SECURITY.md, gaps): the update API keeps checking the Argon2id hash; the copy needs the app secret, which is not in the database or its backups.
+- The own address comes first from DNS (OpenDNS `myip.opendns.com`, Google `o-o.myaddr.l.google.com`, Cloudflare `whoami.cloudflare`), queried at the servers' addresses: this needs neither a resolver nor a working web service. ipify and icanhazip follow; their host names are IPv4- or IPv6-only, which also works for clients that cannot choose the address family (PowerShell).
+- wget cannot be told an address. Its script therefore tries the local resolver first and then `openssl s_client` with certificate and host name checks. Without openssl and without a local resolver it cannot reach the server; the curl script is the better choice there.
+- The PowerShell script needs `curl.exe` (Windows 10 1803 and later) to reach the server without the local resolver; without it, it falls back to `Invoke-WebRequest`. The scripts are ASCII only, as Windows PowerShell 5.1 reads files without BOM as ANSI.
 
 ---
 

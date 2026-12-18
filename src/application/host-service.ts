@@ -25,6 +25,7 @@ import {
   NotFoundError,
   ValidationError,
 } from "./errors.js";
+import { PasswordConfirmation } from "./password-confirmation.js";
 import type {
   AuditLogRepository,
   Clock,
@@ -34,6 +35,7 @@ import type {
   HostRepository,
   OutboxRepository,
   PasswordHasher,
+  SecretBox,
   SyncStateRepository,
   TransactionRunner,
   UpdateLogRepository,
@@ -43,6 +45,20 @@ import type {
 export const UPDATE_USERNAME_PATTERN = /^[A-Za-z0-9._@-]{1,64}$/;
 export const MAX_DESCRIPTION_LENGTH = 500;
 export const SECRET_LENGTH = 32;
+/** Binds the stored copy of an update secret to its purpose (SecretBox AAD). */
+export const UPDATE_SECRET_CONTEXT = "update-secret";
+
+/** Whether the update secret of a host can be shown again. */
+export type SecretCopyStatus = "available" | "no-app-secret" | "not-stored";
+
+export const SECRET_COPY_MESSAGES = {
+  "no-app-secret":
+    "The update secret cannot be shown again: DDNS_APP_SECRET is not set, so no copy is stored.",
+  "not-stored":
+    "No copy of this update secret is stored (it is older than this feature). Create a new update secret; its copy is kept from then on.",
+  unreadable:
+    "The stored copy of the update secret cannot be decrypted, probably because DDNS_APP_SECRET changed. Create a new update secret.",
+} as const;
 
 export interface HostInput {
   readonly domainId: number;
@@ -59,7 +75,7 @@ export interface HostInput {
   readonly enabled?: boolean;
 }
 
-export type HostUpdate = Omit<HostChanges, "updateSecretHash">;
+export type HostUpdate = Omit<HostChanges, "updateSecretHash" | "updateSecretEnc">;
 
 /** Fields a user (not an admin) may change on their own hosts. */
 const USER_EDITABLE: readonly (keyof HostUpdate)[] = [
@@ -104,6 +120,13 @@ export interface HostServiceDependencies {
   readonly newSecret: () => string;
   readonly clock: Clock;
   readonly newId: IdGenerator;
+  /**
+   * Encrypts a copy of each new update secret, so its owner can show the
+   * client configuration again. `null` (the default) without DDNS_APP_SECRET.
+   */
+  readonly secretBox?: SecretBox | null;
+  /** Confirms the password before a stored secret is shown; one is created if missing. */
+  readonly passwordConfirmation?: PasswordConfirmation;
 }
 
 export interface UpdateLogFilter {
@@ -115,9 +138,18 @@ export interface UpdateLogFilter {
 
 export class HostService {
   readonly #deps: HostServiceDependencies;
+  readonly #box: SecretBox | null;
+  readonly #confirmation: PasswordConfirmation;
 
   constructor(dependencies: HostServiceDependencies) {
     this.#deps = dependencies;
+    this.#box = dependencies.secretBox ?? null;
+    this.#confirmation =
+      dependencies.passwordConfirmation ??
+      new PasswordConfirmation({
+        passwordHasher: dependencies.passwordHasher,
+        clock: dependencies.clock,
+      });
   }
 
   /** The hosts the actor may see, optionally filtered by a search term (name, description). */
@@ -203,10 +235,11 @@ export class HostService {
     };
     const secret = this.#deps.newSecret();
     const updateSecretHash = await this.#deps.passwordHasher.hash(secret);
+    const updateSecretEnc = this.#seal(secret);
     const { hosts, outbox, auditLog } = this.#deps.repositories;
     const host = this.#translate(() =>
       this.#deps.repositories.transaction(() => {
-        const created = hosts.create({ ...fields, updateSecretHash });
+        const created = hosts.create({ ...fields, updateSecretHash, updateSecretEnc });
         outbox.append(
           this.#event("host.created", {
             fqdn: created.fqdn,
@@ -278,12 +311,52 @@ export class HostService {
     this.get(actor, id);
     const secret = this.#deps.newSecret();
     const updateSecretHash = await this.#deps.passwordHasher.hash(secret);
+    const updateSecretEnc = this.#seal(secret);
     const { hosts, auditLog } = this.#deps.repositories;
     this.#deps.repositories.transaction(() => {
-      hosts.update(id, { updateSecretHash });
+      hosts.update(id, { updateSecretHash, updateSecretEnc });
       audit(auditLog, actor, "host.secret_regenerated", "host", id);
     });
     return secret;
+  }
+
+  /** Whether the host's update secret can be shown again (see `revealSecret`). */
+  secretCopyStatus(host: Host): SecretCopyStatus {
+    if (this.#box === null) return "no-app-secret";
+    return host.updateSecretEnc === null ? "not-stored" : "available";
+  }
+
+  /**
+   * Returns the stored update secret after the signed-in user confirmed their
+   * own password, for showing the client configuration again. Audited.
+   * @throws ForbiddenError, NotFoundError, ValidationError
+   */
+  async revealSecret(actor: Actor, id: number, password: string): Promise<string> {
+    if (actor.kind !== "user") {
+      throw new ForbiddenError("only a signed-in user can show an update secret");
+    }
+    const host = this.get(actor, id);
+    const status = this.secretCopyStatus(host);
+    if (status !== "available") {
+      throw new ValidationError(SECRET_COPY_MESSAGES[status]);
+    }
+    const user = this.#deps.repositories.users.findById(actor.userId);
+    if (user === null) {
+      throw new ForbiddenError();
+    }
+    await this.#confirmation.confirm(user, password);
+    let secret: string;
+    try {
+      secret = (this.#box as SecretBox).open(host.updateSecretEnc as string, UPDATE_SECRET_CONTEXT);
+    } catch {
+      throw new ValidationError(SECRET_COPY_MESSAGES.unreadable);
+    }
+    audit(this.#deps.repositories.auditLog, actor, "host.secret_shown", "host", id);
+    return secret;
+  }
+
+  #seal(secret: string): string | null {
+    return this.#box === null ? null : this.#box.seal(secret, UPDATE_SECRET_CONTEXT);
   }
 
   /** Deletes the host and its CNAMEs, and removes their DNS records. @throws ForbiddenError, NotFoundError */

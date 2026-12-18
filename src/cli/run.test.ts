@@ -215,6 +215,32 @@ describe("runCli", () => {
     ]);
   });
 
+  it("stores copies of the imported passwords once DDNS_APP_SECRET is set", async () => {
+    const { run, out, env } = setup();
+    const legacy = createLegacyDatabase(LEGACY_SAMPLE);
+    const zone = ["--zone", "dyndns.example.com=example.com"];
+    expect(await run("import-legacy", legacy, ...zone)).toBe(0);
+    const copies = () => {
+      const db = Database.open(env.DDNS_DATABASE_PATH);
+      try {
+        return db.all("SELECT update_secret_enc IS NOT NULL AS copy FROM hosts ORDER BY id");
+      } finally {
+        db.close();
+      }
+    };
+    expect(copies()).toEqual([{ copy: 0 }, { copy: 0 }]);
+
+    Object.assign(env, { DDNS_APP_SECRET: "s".repeat(40) });
+    out.length = 0;
+    expect(await run("import-legacy", legacy)).toBe(0);
+
+    expect(out.slice(0, 2)).toEqual([
+      "~ host home.dyndns.example.com: copy of the password",
+      "~ host office.dyndns.example.com: copy of the password",
+    ]);
+    expect(copies()).toEqual([{ copy: 1 }, { copy: 1 }]);
+  });
+
   it("refuses to import while a domain lacks its zone", async () => {
     const { run, out, err } = setup();
 

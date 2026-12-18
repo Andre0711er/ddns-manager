@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 import { createTestDatabase, ip, seedDomain } from "../../test/helpers/database.js";
 import { fastHasher } from "../../test/helpers/hasher.js";
 import type { AnyDomainEvent } from "../domain/events.js";
+import { createSecretBox } from "../infrastructure/crypto/secret-box.js";
 import { SYSTEM, type UserActor } from "./actor.js";
 import { ForbiddenError, NotFoundError, ValidationError } from "./errors.js";
-import { HostService } from "./host-service.js";
+import { HostService, SECRET_COPY_MESSAGES, UPDATE_SECRET_CONTEXT } from "./host-service.js";
 
 async function setup() {
   const test = createTestDatabase();
@@ -419,5 +420,129 @@ describe("HostService addresses", () => {
     await service.create(SYSTEM, { domainId: domain.id, hostname: "home" });
 
     expect(events()[0]?.data).toMatchObject({ ipv4: "9.9.9.9", ipv6: "2606:4700:4700::1111" });
+  });
+});
+
+describe("HostService secret copies", () => {
+  const APP_SECRET = "a".repeat(40);
+
+  async function setupWithBox(box = createSecretBox(APP_SECRET)) {
+    const test = createTestDatabase();
+    let n = 0;
+    const service = new HostService({
+      repositories: test.repositories,
+      passwordHasher: fastHasher,
+      newSecret: () => `Secret-${++n}`,
+      clock: test.clock,
+      newId: () => `01JFQ7Z3K2M8X4N6P9R1S${String(++n).padStart(5, "0")}`,
+      secretBox: box,
+    });
+    const domain = seedDomain(test.repositories);
+    const owner = test.repositories.users.create({
+      username: "owner",
+      email: null,
+      passwordHash: await fastHasher.hash("owner password"),
+      role: "user",
+      mustChangePassword: false,
+    });
+    const ownerActor: UserActor = {
+      kind: "user",
+      userId: owner.id,
+      username: "owner",
+      role: "user",
+      ip: "9.9.9.9",
+    };
+    const { host, secret } = await service.create(SYSTEM, {
+      domainId: domain.id,
+      hostname: "home",
+      ownerUserId: owner.id,
+    });
+    return { ...test, service, box, owner, ownerActor, host, secret };
+  }
+
+  it("stores an encrypted copy of a new and a regenerated secret", async () => {
+    const { service, box, host, secret, ownerActor, repositories } = await setupWithBox();
+
+    expect(host.updateSecretEnc).not.toBeNull();
+    expect(host.updateSecretEnc).not.toContain(secret);
+    expect(box.open(host.updateSecretEnc as string, UPDATE_SECRET_CONTEXT)).toBe(secret);
+    expect(service.secretCopyStatus(host)).toBe("available");
+
+    const renewed = await service.regenerateSecret(ownerActor, host.id);
+    const stored = repositories.hosts.findById(host.id);
+    expect(box.open(stored?.updateSecretEnc as string, UPDATE_SECRET_CONTEXT)).toBe(renewed);
+  });
+
+  it("stores no copy without an app secret", async () => {
+    const { service, make, owner, ownerActor, repositories } = await setup();
+    const { host } = await make("home", { ownerUserId: owner.id });
+    await service.regenerateSecret(ownerActor, host.id);
+
+    expect(host.updateSecretEnc).toBeNull();
+    expect(repositories.hosts.findById(host.id)?.updateSecretEnc).toBeNull();
+    expect(service.secretCopyStatus(host)).toBe("no-app-secret");
+    await expect(service.revealSecret(ownerActor, host.id, "x")).rejects.toThrow(
+      SECRET_COPY_MESSAGES["no-app-secret"],
+    );
+  });
+
+  it("shows the secret to its owner after the password, and audits it", async () => {
+    const { service, host, secret, ownerActor, repositories } = await setupWithBox();
+
+    await expect(service.revealSecret(ownerActor, host.id, "owner password")).resolves.toBe(secret);
+    expect(repositories.auditLog.list({ limit: 1 })[0]).toMatchObject({
+      action: "host.secret_shown",
+      entity: "host",
+      entityId: String(host.id),
+      username: "owner",
+      ip: "9.9.9.9",
+    });
+  });
+
+  it("rejects a wrong password without showing or auditing anything", async () => {
+    const { service, host, ownerActor, repositories } = await setupWithBox();
+
+    await expect(service.revealSecret(ownerActor, host.id, "wrong")).rejects.toMatchObject({
+      name: "ValidationError",
+      field: "password",
+    });
+    expect(repositories.auditLog.list({ limit: 1 })[0]?.action).toBe("host.created");
+  });
+
+  it("does not show secrets of hosts the user cannot see, nor to the system", async () => {
+    const { service, host, ownerActor } = await setupWithBox();
+    const stranger: UserActor = { ...ownerActor, userId: 999, username: "stranger" };
+
+    await expect(service.revealSecret(stranger, host.id, "owner password")).rejects.toThrow(
+      NotFoundError,
+    );
+    await expect(service.revealSecret(SYSTEM, host.id, "")).rejects.toThrow(ForbiddenError);
+  });
+
+  it("refuses an administrator actor whose account no longer exists", async () => {
+    const { service, host, ownerActor } = await setupWithBox();
+    const ghost: UserActor = { ...ownerActor, userId: 4242, role: "admin" };
+
+    await expect(service.revealSecret(ghost, host.id, "owner password")).rejects.toThrow(
+      ForbiddenError,
+    );
+  });
+
+  it("explains a missing copy and a copy that cannot be decrypted", async () => {
+    const { service, host, ownerActor, repositories } = await setupWithBox();
+    repositories.hosts.update(host.id, { updateSecretEnc: null });
+    const withoutCopy = repositories.hosts.findById(host.id) as typeof host;
+
+    expect(service.secretCopyStatus(withoutCopy)).toBe("not-stored");
+    await expect(service.revealSecret(ownerActor, host.id, "owner password")).rejects.toThrow(
+      SECRET_COPY_MESSAGES["not-stored"],
+    );
+
+    repositories.hosts.update(host.id, {
+      updateSecretEnc: createSecretBox("b".repeat(40)).seal("other", UPDATE_SECRET_CONTEXT),
+    });
+    await expect(service.revealSecret(ownerActor, host.id, "owner password")).rejects.toThrow(
+      SECRET_COPY_MESSAGES.unreadable,
+    );
   });
 });

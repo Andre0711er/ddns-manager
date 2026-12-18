@@ -24,6 +24,13 @@ First release: a clean-room rewrite of a [docker-ddns-server](https://github.com
 - Only record sets that ddns-manager manages are touched; new ones get the label `managed-by: ddns-manager`.
 - `dry-run` provider mode for shadow operation (`DDNS_PROVIDER_MODE`).
 
+### Update scripts
+
+- Ready-made update scripts per host: a shell script with curl, one with wget (GNU or BusyBox) and a PowerShell script for Windows, with copy and download buttons.
+- They update only when the public address differs from the published records, for IPv4 and IPv6, and log changes and errors.
+- They work without a local DNS resolver: lookups at public DNS servers given by address, the own address from DNS servers that answer with the caller's address, the update sent to the server's address from public DNS (curl `--resolve`, openssl as wget's fallback), each with several fallbacks.
+- The update secret is kept as an encrypted copy (with `DDNS_APP_SECRET`), so the owner or an administrator can show the scripts again after entering their own password; the import from docker-ddns-server stores these copies too.
+
 ### Webhooks
 
 - Signed `POST` requests following the Standard Webhooks specification for every DNS change and other events, with event filters per endpoint.

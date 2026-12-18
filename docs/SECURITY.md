@@ -19,7 +19,7 @@ Status: ✅ met · ⚠️ partly met or accepted deviation · ➖ not applicable
 | 2.1.7 Breached passwords | ⚠️ | Not checked against a breach list, see gaps. |
 | 2.2.1 Anti-automation | ✅ | Failed logins limited per address (IPv6 per /64) and per account; addresses that signed in before stay allowed, so an attacker cannot lock the owner out (`AuthService`, `UpdateService`). **New in M9:** only a few password checks run at the same time (`VerificationGate`): one per address for the web login, four per address for the update API (several hosts behind one NAT), eight overall. Further attempts are refused at once instead of queueing behind Argon2id; the update API answers `911` with `Retry-After`, because DynDNS2 clients stop for good after `abuse`. |
 | 2.2.1 Same answer for unknown users | ✅ | Unknown usernames get a dummy Argon2id check and the same message (`verifyDummy`). |
-| 2.4 Credential storage | ✅ | Argon2id, 19 MiB, t=2, p=1 (OWASP recommendation); parameters read from stored hashes are bounded (`src/infrastructure/crypto/password.ts`). Update secrets are hashed the same way, including the ones imported from the legacy system. |
+| 2.4 Credential storage | ✅ | Argon2id, 19 MiB, t=2, p=1 (OWASP recommendation); parameters read from stored hashes are bounded (`src/infrastructure/crypto/password.ts`). Update secrets are hashed the same way, including the ones imported from the legacy system; the update API checks only the hash. **New in M10:** with `DDNS_APP_SECRET`, a copy of each update secret is also stored encrypted, see the gaps below. |
 | 2.5 Recovery | ✅ | No self-service reset. Administrators reset passwords; `user:reset-password` on the command line. Temporary passwords must be changed at the next sign-in. |
 | 2.8 Second factor (TOTP) | ✅ | **New in M9b:** optional per user. RFC 6238 (SHA-1, 6 digits, 30 s, one period of drift), 160-bit secrets stored encrypted (AES-256-GCM with the app secret), each code works once (`totp_last_step`). The second step needs a challenge from the password step (5 minutes, 5 wrong codes); wrong codes count towards the account limit, with the same exemption for addresses the owner signed in from before as the password step (`src/application/two-factor-service.ts`, `src/infrastructure/crypto/totp.ts`). |
 | 2.5.6/2.6.2/2.8 Recovery | ✅ | Ten recovery codes, shown once, each usable once, stored as HMAC-SHA-256 under a key derived from the app secret, so a leaked database alone does not give them away. Turning it on, turning it off and new recovery codes all need the password (limited like codes, one check at a time), so a stolen session cannot lock the owner out or remove the second factor. An administrator can reset it for another user who lost their device; `user:reset-2fa` on the command line for a locked-out administrator. Setting it up ends the user's other sessions. |
@@ -65,8 +65,8 @@ Status: ✅ met · ⚠️ partly met or accepted deviation · ➖ not applicable
 | Area | Status | How |
 |---|---|---|
 | 8.1 Caching | ✅ | Every rendered page and every update answer is `Cache-Control: no-store`. |
-| 8.2/8.3 Secrets in the browser | ✅ | One-time secrets (update secrets, webhook secrets, temporary passwords) are shown on pages answered to a POST and kept out of the history (`HX-Push-Url: false`). Credentials in the update URL are off by default (`DDNS_ALLOW_QUERY_CREDENTIALS`). |
-| 8.3 Encryption at rest | ✅ | Webhook signing secrets are encrypted with AES-256-GCM using the app secret. |
+| 8.2/8.3 Secrets in the browser | ✅ | Secrets (update secrets, webhook secrets, temporary passwords) are shown on pages answered to a POST, with `Cache-Control: no-store`, and kept out of the history (`HX-Push-Url: false`). A stored update secret is shown again only after the signed-in user confirms their own password (one check at a time, 10 wrong passwords per 15 minutes), and each showing is audited (`host.secret_shown`). Credentials in the update URL are off by default (`DDNS_ALLOW_QUERY_CREDENTIALS`). |
+| 8.3 Encryption at rest | ✅ | Webhook signing secrets, TOTP secrets and the copies of update secrets are encrypted with AES-256-GCM using the app secret, each bound to its purpose (additional authenticated data). |
 
 ## V9 Communication
 
@@ -97,6 +97,7 @@ Status: ✅ met · ⚠️ partly met or accepted deviation · ➖ not applicable
 |---|---|
 | Breached-password check (2.1.7) | Not implemented for 1.0: a handful of administrator accounts, server-side throttling, and the optional second factor. An offline check against a top list can be added later without changing the data model. |
 | Update API over plain GET with Basic Auth (13.1) | Required by the DynDNS2 protocol and existing clients. Mitigated by HTTPS only, query credentials off by default, rate limits and the verification gate. |
+| Update secrets also stored reversibly (2.4) | Accepted (M10), so that the update scripts can be shown again instead of only once. An update secret only allows changing the addresses of its own host. The copy is encrypted with a key derived from the app secret, which lives in a Docker secret outside the database, so a leaked database or backup alone does not reveal it. Showing it needs the user's own password and is audited. Without `DDNS_APP_SECRET` no copy is stored. |
 | Single instance, in-memory rate limits | Limits are per process and reset on restart. Fine for one container; a second instance would need shared limits. |
 
 ## Accessibility (WCAG 2.1 AA)

@@ -3,22 +3,29 @@ import { type Context, Hono } from "hono";
 import { isAdmin } from "../../application/actor.js";
 import { type DomainService, TTL_MESSAGE } from "../../application/domain-service.js";
 import { ValidationError } from "../../application/errors.js";
-import type { HostService, HostUpdate } from "../../application/host-service.js";
+import {
+  type HostService,
+  type HostUpdate,
+  SECRET_COPY_MESSAGES,
+} from "../../application/host-service.js";
 import type { UserService } from "../../application/user-service.js";
 import type { Host, ManagedDomain, UpdateLogResult } from "../../domain/entities.js";
 import { configSnippets } from "../../domain/snippets.js";
+import { updateScripts } from "../../domain/update-scripts.js";
 import type { WebEnv } from "../session.js";
 import { formValues, intValue, type NavKey, type Ui } from "../ui.js";
 import type { FormState } from "../views/components.js";
 import type { SafeHtml } from "../views/html.js";
 import {
   cnameListBody,
+  configurationFormBody,
   dashboardBody,
   domainFormBody,
   domainListBody,
   hostDetailBody,
   hostFormBody,
   hostListBody,
+  type SecretPageMode,
   secretBody,
   UPDATE_RESULTS,
   updateLogBody,
@@ -185,7 +192,7 @@ export function createAdminRoutes({
           ownerUserId: ownerValue(owner),
           description: text(values, "description"),
         });
-        return secretPage(c, host, secret, true);
+        return secretPage(c, host, secret, "created");
       } catch (error) {
         if (!(error instanceof ValidationError)) throw error;
         return hostForm(c, failedForm(values, error), null, 422);
@@ -193,7 +200,7 @@ export function createAdminRoutes({
     }),
   );
 
-  const secretPage = (c: Context<WebEnv>, host: Host, secret: string, created: boolean) =>
+  const secretPage = (c: Context<WebEnv>, host: Host, secret: string, mode: SecretPageMode) =>
     page(
       c,
       "hosts",
@@ -201,7 +208,16 @@ export function createAdminRoutes({
       secretBody({
         host,
         secret,
-        created,
+        mode,
+        canShowAgain: hosts.secretCopyStatus(hosts.get(ui.actor(c), host.id)) === "available",
+        scripts: updateScripts({
+          baseUrl,
+          fqdn: host.fqdn,
+          username: host.updateUsername,
+          secret,
+          ipv4: host.ipv4Enabled,
+          ipv6: host.ipv6Enabled,
+        }),
         snippets: configSnippets({
           baseUrl,
           fqdn: host.fqdn,
@@ -210,6 +226,22 @@ export function createAdminRoutes({
         }),
       }),
     );
+
+  const configurationForm = (c: Context<WebEnv>, host: Host, form: FormState, status?: 422) => {
+    const copy = hosts.secretCopyStatus(host);
+    return page(
+      c,
+      "hosts",
+      `Client configuration for ${host.fqdn}`,
+      configurationFormBody({
+        host,
+        unavailable: copy === "available" ? null : SECRET_COPY_MESSAGES[copy],
+        form,
+        csrfToken: ui.auth(c).session.csrfToken,
+      }),
+      status,
+    );
+  };
 
   app.get(
     "/hosts/:id",
@@ -297,7 +329,32 @@ export function createAdminRoutes({
       const actor = ui.actor(c);
       const host = hosts.get(actor, idParam(c));
       const secret = await hosts.regenerateSecret(actor, host.id);
-      return secretPage(c, host, secret, false);
+      return secretPage(c, host, secret, "regenerated");
+    }),
+  );
+
+  app.get(
+    "/hosts/:id/configuration",
+    ...ui.view,
+    guarded((c) =>
+      configurationForm(c, hosts.get(ui.actor(c), idParam(c)), { values: {}, errors: {} }),
+    ),
+  );
+
+  app.post(
+    "/hosts/:id/configuration",
+    ...ui.mutate,
+    guarded(async (c) => {
+      const actor = ui.actor(c);
+      const host = hosts.get(actor, idParam(c));
+      const values = await formValues(c);
+      try {
+        const secret = await hosts.revealSecret(actor, host.id, text(values, "password"));
+        return secretPage(c, host, secret, "shown");
+      } catch (error) {
+        if (!(error instanceof ValidationError)) throw error;
+        return configurationForm(c, host, failedForm(values, error), 422);
+      }
     }),
   );
 

@@ -66,14 +66,20 @@ Notes for later milestones:
 - Hetzner's `add_records` requires a given TTL to match the TTL of an existing RRSet. M4 must change the TTL separately (`change_ttl`).
 - `2001::/23` (IETF protocol assignments, incl. Teredo) is classified as reserved and therefore rejected by default; a per-host override allows non-public addresses.
 
-### M2 – Persistence (`src/infrastructure/db`)
+### M2 – Persistence (`src/infrastructure/db`) ✅
 
-- [ ] Drizzle schema for all tables from the concept, generated SQL migrations, automatic migration on startup
-- [ ] SQLite setup: WAL, `foreign_keys=ON`, `busy_timeout`, `auto_vacuum=INCREMENTAL`
-- [ ] Repositories behind ports, transaction helper, outbox writes in the same transaction
-- [ ] Retention job (update log, delivery log, processed events) + `incremental_vacuum`
-- [ ] Backup job (`VACUUM INTO`, rotation)
-- [ ] Test helpers: fresh in-memory database per test, factories for test data
+- [x] Schema for all tables from the concept as the first migration (`STRICT` tables, CHECK constraints, triggers that keep host and CNAME names apart); own migration runner with checksums, run automatically on startup; a database from a newer version is refused
+- [x] SQLite setup: WAL, `foreign_keys=ON`, `busy_timeout`, `auto_vacuum=INCREMENTAL`, statement cache, nested transactions via savepoints (synchronous callbacks only; a failing COMMIT rolls back), constraint errors translated into `DuplicateError` / `MissingReferenceError` / `InUseError`
+- [x] Repositories behind ports for domains, hosts, CNAMEs, update log, outbox, sync state and settings; outbox ordered by a sequence number, corrupt events are parked instead of blocking the others
+- [x] Retention job (update log, processed events incl. their webhook deliveries, expired sessions) + `incremental_vacuum`, every 6 h
+- [x] Backup job (`VACUUM INTO` into a temporary file, renamed when complete; rotation that only touches its own files): checked at startup and hourly, a new backup is taken when the newest is older than 24 h, so restarts do not push out older backups
+- [x] Test helpers: fresh in-memory database per test, fake clock, factories for test data
+
+Notes:
+
+- Instead of Drizzle with `better-sqlite3`, the built-in `node:sqlite` with plain SQL is used: `better-sqlite3` is a native add-on whose install script npm 12 blocks (CI and Docker install with `--ignore-scripts`), and the stable Drizzle release does not support `node:sqlite` yet.
+- Repositories for users, sessions, webhooks and the audit log follow with the milestones that need them (M5, M6); their tables already exist.
+- SQLite reports `ON DELETE RESTRICT` violations with the trigger result code; the wrapper recognizes them by message.
 
 ### M3 – Update API
 

@@ -19,6 +19,10 @@ const envSchema = z.object({
   DDNS_HOST: z.string().min(1).optional(),
   DDNS_BASE_URL: z.url({ protocol: /^https?$/ }).default("http://localhost:8080"),
   DDNS_LOG_LEVEL: z.enum(LOG_LEVELS).default("info"),
+  DDNS_DATABASE_PATH: z.string().min(1).default("data/ddns-manager.db"),
+  DDNS_LOG_RETENTION_DAYS: z.coerce.number().int().min(1).default(90),
+  DDNS_BACKUP_DIR: z.string().min(1).default("data/backups"),
+  DDNS_BACKUP_KEEP: z.coerce.number().int().min(0).default(7),
 });
 
 export interface Config {
@@ -27,6 +31,12 @@ export interface Config {
   readonly host: string | undefined;
   readonly baseUrl: URL;
   readonly logLevel: LogLevel;
+  readonly databasePath: string;
+  /** Days to keep the update log and processed events. */
+  readonly logRetentionDays: number;
+  readonly backupDir: string;
+  /** Number of daily backups to keep; 0 disables backups. */
+  readonly backupKeep: number;
 }
 
 export class ConfigError extends Error {
@@ -95,5 +105,9 @@ export function loadConfig(env: Environment, readFile: ReadFile = defaultReadFil
     host: values.DDNS_HOST,
     baseUrl: new URL(values.DDNS_BASE_URL),
     logLevel: values.DDNS_LOG_LEVEL,
+    databasePath: values.DDNS_DATABASE_PATH,
+    logRetentionDays: values.DDNS_LOG_RETENTION_DAYS,
+    backupDir: values.DDNS_BACKUP_DIR,
+    backupKeep: values.DDNS_BACKUP_KEEP,
   };
 }

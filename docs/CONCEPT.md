@@ -101,17 +101,17 @@ flowchart LR
 
 | Area | Choice | Rationale |
 |---|---|---|
-| Runtime | **Node.js 26 LTS** | Already in use on srv5 (`node:lts` = v26) |
-| Language | **TypeScript 5.x**, `strict`, ESM | Type safety across all layers |
-| HTTP | **Hono 4** + `@hono/node-server` | Small, TypeScript-first, JSX for server-side HTML; `app.request()` enables HTTP tests without a network |
+| Runtime | **Node.js 26 LTS** (development works from Node.js 24) | Already in use on srv5 (`node:lts` = v26) |
+| Language | **TypeScript 7** (native compiler), `strict`, ESM | Type safety across all layers |
+| HTTP | **Hono 5** + `@hono/node-server` 2 | Small, TypeScript-first, JSX for server-side HTML; `app.request()` enables HTTP tests without a network |
 | Views | **Hono JSX** (server-side) | Components instead of string templates, automatic escaping (XSS protection) |
 | Frontend | **htmx 4.0.x**, self-hosted and pinned (currently 4.0.2) | Interactivity without an SPA framework; no jQuery/Bootstrap |
 | Database | **SQLite** (WAL) via `better-sqlite3` + **Drizzle ORM**/Drizzle Kit | Fits the data volume, no extra database server, versioned migrations |
 | Validation | **Zod 4** | One schema for env, forms and API parameters |
 | Password hashing | **Argon2id** (`@node-rs/argon2`, prebuilt) | Current standard (OWASP), no node-gyp |
 | Logging | **pino** (JSON to stdout) | Structured, with redaction for secrets |
-| Tests | **Vitest** + `@vitest/coverage-v8`, `undici` MockAgent, `fast-check`, Playwright (smoke) | Fast, ESM-native, coverage gates |
-| Lint/format | **Biome** | One tool for linting and formatting |
+| Tests | **Vitest 5** + `@vitest/coverage-v8`, `undici` MockAgent, `fast-check`, Playwright (smoke) | Fast, ESM-native, coverage gates |
+| Lint/format | **Biome 2** (TypeScript/JSON only) | One tool for linting and formatting |
 | CI/CD | **GitHub Actions**, images on GHCR, Renovate | Automated quality checks and updates |
 
 Everything in the repository is in English: code, identifiers, commit messages, documentation and UI texts. UI strings live in one place so that translations (e.g. German) can be added later.

@@ -41,15 +41,15 @@ flowchart LR
 
 M3 and M6 are independent of each other and can run in parallel.
 
-### M0 – Foundation
+### M0 – Foundation ✅
 
-- [ ] `package.json` (ESM, `engines.node >= 26`), `tsconfig.json` (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`)
-- [ ] Biome (lint + format), `.editorconfig`
-- [ ] Vitest with `@vitest/coverage-v8`, thresholds 90 % overall, 100 % for `src/domain/**`
-- [ ] Directory layout as in the concept, Hono skeleton with `/healthz`, Zod config with `_FILE` support
-- [ ] Multi-stage `Dockerfile` (build → slim runtime image, non-root, health check)
-- [ ] GitHub Actions: lint → typecheck → tests + coverage → build → Docker build; coverage report as artifact
-- [ ] Renovate, `README.md`, `CONTRIBUTING.md`
+- [x] `package.json` (ESM, `engines.node >= 24`; runtime image and CI use Node.js 26), `tsconfig.json` (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`)
+- [x] Biome (lint + format, TypeScript/JSON only), `.editorconfig`
+- [x] Vitest with `@vitest/coverage-v8`, thresholds 90 % overall, 100 % for `src/domain/**`
+- [x] Hono skeleton with `/healthz` and `/readyz`, Zod config with `_FILE` support, pino logger with secret redaction, graceful shutdown; the remaining folders of the layout are created by the milestones that fill them
+- [x] Multi-stage `Dockerfile` (build → slim runtime image, non-root, health check)
+- [x] GitHub Actions: lint → typecheck → tests + coverage → build → Docker build + smoke test; coverage report as artifact; image push to GHCR on `v*` tags
+- [x] Renovate, `README.md`, `CONTRIBUTING.md`
 
 ### M1 – Domain core (`src/domain`)
 

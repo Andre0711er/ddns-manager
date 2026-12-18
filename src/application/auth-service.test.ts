@@ -12,6 +12,7 @@ import {
   TOUCH_INTERVAL_MS,
 } from "./auth-service.js";
 import { ValidationError } from "./errors.js";
+import { GATE_RETRY_AFTER_MS } from "./verification-gate.js";
 
 const PASSWORD = "correct horse battery staple";
 const MINUTE = 60_000;
@@ -91,6 +92,24 @@ describe("AuthService.login", () => {
     expect(hasher.verifyDummy).toHaveBeenCalledTimes(3);
     expect(entries.filter((e) => e.msg === "login failed")).toHaveLength(4);
     expect(repositories.sessions.listByUser(user.id)).toEqual([]);
+  });
+
+  it("checks one password per address at a time and refuses parallel attempts", async () => {
+    const { login } = await setup();
+
+    const results = await Promise.all(
+      Array.from({ length: 20 }, (_, i) => login("admin", `wrong ${i}`, "9.9.9.9")),
+    );
+
+    expect(results.filter((r) => !r.ok && r.reason === "invalid")).toHaveLength(1);
+    expect(results.filter((r) => !r.ok && r.reason === "rate_limited")).toHaveLength(19);
+    expect(results.find((r) => !r.ok && r.reason === "rate_limited")).toEqual({
+      ok: false,
+      reason: "rate_limited",
+      retryAfterMs: GATE_RETRY_AFTER_MS,
+    });
+    // The refused attempts did not count: the owner can still sign in from there.
+    expect((await login("admin", PASSWORD, "9.9.9.9")).ok).toBe(true);
   });
 
   it("limits failed logins per address and per account", async () => {
@@ -341,6 +360,25 @@ describe("AuthService.changePassword", () => {
     await expect(
       auth.changePassword(signedIn, PASSWORD, "a much better passphrase", null),
     ).rejects.toThrow("too many attempts, try again later");
+  });
+
+  it("checks one current password at a time per account", async () => {
+    const { auth, signIn } = await setup();
+    const signedIn = await signIn();
+
+    const results = await Promise.allSettled(
+      ["one", "two", "three"].map((attempt) =>
+        auth.changePassword(signedIn, attempt, "a much better passphrase", null),
+      ),
+    );
+
+    expect(
+      results.map((r) => (r.status === "rejected" ? (r.reason as Error).message : "ok")),
+    ).toEqual([
+      "the current password is wrong",
+      "too many attempts, try again later",
+      "too many attempts, try again later",
+    ]);
   });
 });
 

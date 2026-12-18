@@ -1,4 +1,6 @@
+import type { PasswordHasher } from "../../src/application/ports.js";
 import { type UpdateLimits, UpdateService } from "../../src/application/update-service.js";
+import type { VerificationGate } from "../../src/application/verification-gate.js";
 import type { ResponseStyle } from "../../src/domain/dyndns.js";
 import { type Cidr, parseCidr } from "../../src/domain/ip.js";
 import { createApp } from "../../src/web/app.js";
@@ -16,6 +18,8 @@ export interface UpdateApiOptions {
   readonly trustedProxies?: readonly string[];
   readonly allowQueryCredentials?: boolean;
   readonly limits?: Partial<UpdateLimits>;
+  readonly passwordHasher?: PasswordHasher;
+  readonly verificationGate?: VerificationGate;
 }
 
 /** The real update routes on an in-memory database with one host `home.dyndns.example.com`. */
@@ -33,11 +37,14 @@ export async function createUpdateApi(options: UpdateApiOptions = {}) {
   const style = options.style ?? "dyndns2";
   const service = new UpdateService({
     repositories: test.repositories,
-    passwordHasher: fastHasher,
+    passwordHasher: options.passwordHasher ?? fastHasher,
     clock: test.clock,
     newId: () => `01KCPPKE26${String(++id).padStart(16, "0")}`,
     style,
     ...(options.limits === undefined ? {} : { limits: options.limits }),
+    ...(options.verificationGate === undefined
+      ? {}
+      : { verificationGate: options.verificationGate }),
   });
   const trustedProxies = (options.trustedProxies ?? []).map((text) => parseCidr(text) as Cidr);
   const { logger } = createTestLogger();
@@ -61,5 +68,8 @@ export async function createUpdateApi(options: UpdateApiOptions = {}) {
   const basic = (username = USERNAME, password = PASSWORD) =>
     `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`;
 
-  return { ...test, host, app, request, basic };
+  /** The newest update log entries, newest first. */
+  const log = (limit = 100) => test.repositories.updateLog.listRecent({ limit });
+
+  return { ...test, host, app, request, basic, log };
 }

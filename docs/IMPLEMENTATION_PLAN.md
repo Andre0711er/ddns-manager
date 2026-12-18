@@ -170,7 +170,7 @@ M7 is split in two pull requests: **M7a** (foundation and the DynDNS pages) and 
 - [x] Config snippets (curl dual-stack, FRITZ!Box, ddclient, inadyn) with one-time secret display and copy buttons
 - [ ] (M7b, optional) live updates via `hx-sse`
 - [x] Tests: route and view tests (including escaping and ARIA attributes), `upgrade-check` of htmx in CI
-- [ ] Playwright smoke test (moved to M9; the UI was checked by hand in a browser for M7a)
+- [x] Playwright smoke test (done in M9a, see there)
 
 Notes (M7a):
 
@@ -222,10 +222,21 @@ Notes (M8b):
 
 ### M9 – Hardening and release 1.0
 
-- [ ] Security review against OWASP ASVS (level 2, relevant chapters)
-- [ ] Abuse tests for the update API (rate limits, oversized/invalid parameters)
-- [ ] Accessibility check (axe in Playwright)
-- [ ] Complete the docs, release `v1.0.0`
+M9 is split: **M9a** (hardening and tests), **M9b** (TOTP two-factor sign-in, decision 5, formerly M6b) and **M9c** (docs and release).
+
+- [x] (M9a) Security review against OWASP ASVS (level 2, relevant chapters): [SECURITY.md](SECURITY.md)
+- [x] (M9a) Abuse tests for the update API (rate limits, oversized/invalid parameters)
+- [x] (M9a) Accessibility check (axe in Playwright), as part of an end-to-end smoke test in CI
+- [ ] (M9b) TOTP 2FA with recovery codes, optional per user
+- [ ] (M9c) Complete the docs, release `v1.0.0`
+
+Notes (M9a):
+
+- The review found one real weakness: failed logins were counted only after the Argon2id check, so a client could start thousands of checks in parallel before its limit applied and keep the thread pool busy for everyone. A `VerificationGate` now allows one check per address for the web login and the password change, four per address for the update API (several hosts behind one NAT; IPv6 per /64), and eight overall. Further attempts are refused at once: `911` with `Retry-After` in the update API (not `abuse`, after which DynDNS2 clients stop for good), "too many attempts" in the UI. Web login, update API and the password change share it.
+- HTTP limits tighter than Node's defaults: 16 KB headers, 20 s for the headers, 30 s per request. Keep-alive is 65 s, longer than nginx's upstream keepalive (60 s), so nginx never reuses a connection Node has closed (502).
+- CI: `npm audit` for runtime dependencies, Dependabot, and a Playwright job that runs the smoke test with axe (WCAG 2.1 A/AA) against the built app.
+- Accessibility fixes found by axe: scrollable snippets and tables are focusable named regions; the green badge color has enough contrast.
+- The ddns-manager container drops all Linux capabilities.
 
 ---
 

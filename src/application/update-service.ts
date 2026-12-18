@@ -24,6 +24,7 @@ import type {
   UpdateLogRepository,
 } from "./ports.js";
 import { FixedWindowRateLimiter, type RateLimit } from "./rate-limiter.js";
+import { GATE_RETRY_AFTER_MS, VerificationGate } from "./verification-gate.js";
 
 export interface Credentials {
   readonly username: string;
@@ -60,6 +61,9 @@ export const DEFAULT_UPDATE_LIMITS: UpdateLimits = {
   hostRequests: { limit: 30, windowMs: 60_000 },
 };
 
+/** Password checks one caller address may run at once (several hosts behind one NAT). */
+export const UPDATE_CHECKS_PER_CALLER = 4;
+
 /** Addresses remembered per account as "has logged in successfully". */
 const MAX_KNOWN_ADDRESSES_PER_ACCOUNT = 16;
 
@@ -85,6 +89,8 @@ export interface UpdateServiceDependencies {
   readonly newId: IdGenerator;
   readonly style: ResponseStyle;
   readonly limits?: Partial<UpdateLimits>;
+  /** Shared with the web login in production, so both together stay within the limit. */
+  readonly verificationGate?: VerificationGate;
 }
 
 const MAX_USER_AGENT_LENGTH = 200;
@@ -105,8 +111,11 @@ export class UpdateService {
   /** Per update username: caller keys that logged in successfully (most recent last). */
   readonly #knownCallers = new Map<string, string[]>();
 
+  readonly #gate: VerificationGate;
+
   constructor(deps: UpdateServiceDependencies) {
     this.#deps = deps;
+    this.#gate = deps.verificationGate ?? new VerificationGate();
     const limits = { ...DEFAULT_UPDATE_LIMITS, ...deps.limits };
     this.#authFailures = new FixedWindowRateLimiter(limits.authFailures, deps.clock);
     this.#accountFailures = new FixedWindowRateLimiter(limits.accountFailures, deps.clock);
@@ -154,7 +163,18 @@ export class UpdateService {
       };
     }
 
-    const host = await this.#authenticate(command.credentials);
+    // Refused callers are not counted as failures: no password was checked. The
+    // answer is 911 ("try again later"), not abuse: DynDNS2 clients stop for good
+    // after abuse, and several hosts behind one NAT may well update at the same time.
+    const checked = await this.#gate.run(
+      ipKey,
+      () => this.#authenticate(command.credentials as Credentials),
+      UPDATE_CHECKS_PER_CALLER,
+    );
+    if (!checked.ok) {
+      return { outcome: { kind: "error", code: "911" }, retryAfterMs: GATE_RETRY_AFTER_MS };
+    }
+    const host = checked.value;
     if (host === null || typeof host === "number") {
       this.#authFailures.hit(ipKey);
       this.#accountFailures.hit(username);

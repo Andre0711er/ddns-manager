@@ -23,8 +23,8 @@ LABEL org.opencontainers.image.title="ddns-manager" \
       org.opencontainers.image.licenses="GPL-3.0-only" \
       org.opencontainers.image.version="${VERSION}"
 
-ENV NODE_ENV=production \
-    DDNS_PORT=8080
+# DDNS_PORT is deliberately not set here, so that DDNS_PORT_FILE can be used instead.
+ENV NODE_ENV=production
 
 WORKDIR /app
 COPY --from=build /app/package.json ./
@@ -37,7 +37,8 @@ VOLUME ["/data"]
 USER node
 
 EXPOSE 8080
+# The health check resolves the port like the app does, including DDNS_PORT_FILE.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD ["node", "-e", "fetch(`http://127.0.0.1:${process.env.DDNS_PORT}/healthz`).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+  CMD ["node", "dist/healthcheck-main.js"]
 
 CMD ["node", "--enable-source-maps", "dist/main.js"]

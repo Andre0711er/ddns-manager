@@ -20,7 +20,7 @@ This runs exactly what CI runs: Biome, the TypeScript compiler and Vitest with c
 - Coverage gates: at least 90 % for lines, branches, functions and statements overall, and 100 % for `src/domain/**`. CI fails below that.
 - Tests are deterministic: inject the clock, randomness and `fetch` instead of using globals, and never hit the real network.
 - Reproduce every bug with a failing test before fixing it.
-- `src/main.ts` is the only file excluded from coverage. It just passes the real process to `bootstrap()`, which is tested.
+- Only the entry points `src/main.ts` and `src/healthcheck-main.ts` are excluded from coverage. They just pass the real process to `bootstrap()` and `runHealthcheck()`, which are tested.
 
 ## Code
 

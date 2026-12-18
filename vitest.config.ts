@@ -8,8 +8,9 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       include: ["src/**/*.ts"],
-      // main.ts only wires bootstrap() to the real process; bootstrap() itself is tested.
-      exclude: ["src/**/*.test.ts", "src/main.ts"],
+      // The two entry points only hand the real process to tested functions
+      // (bootstrap() and runHealthcheck()).
+      exclude: ["src/**/*.test.ts", "src/main.ts", "src/healthcheck-main.ts"],
       reporter: ["text", "html", "lcov", "json-summary"],
       thresholds: {
         lines: 90,

@@ -11,6 +11,8 @@ export const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "
 export type LogLevel = (typeof LOG_LEVELS)[number];
 
 const FILE_SUFFIX = "_FILE";
+/** Only our own variables are resolved, never foreign ones such as `SSL_CERT_FILE`. */
+const VARIABLE_PREFIX = "DDNS_";
 
 const envSchema = z.object({
   DDNS_PORT: z.coerce.number().int().min(0).max(65_535).default(8080),
@@ -40,16 +42,21 @@ export class ConfigError extends Error {
 const defaultReadFile: ReadFile = (path) => readFileSync(path, "utf8");
 
 /**
- * Replaces every `NAME_FILE` variable with `NAME`, read from the referenced file
- * (Docker secrets). A single trailing newline is stripped. Setting both `NAME`
- * and `NAME_FILE` is an error, so a stale value can never silently win.
+ * Replaces every `DDNS_NAME_FILE` variable with `DDNS_NAME`, read from the referenced
+ * file (Docker secrets). Other `*_FILE` variables are left untouched. A single
+ * trailing newline is stripped. Setting both `DDNS_NAME` and `DDNS_NAME_FILE` is an
+ * error, so a stale value can never silently win.
  */
 export function resolveFileVariables(env: Environment, readFile: ReadFile = defaultReadFile) {
   const resolved: Record<string, string | undefined> = { ...env };
   const issues: string[] = [];
 
   for (const [key, path] of Object.entries(env)) {
-    if (!key.endsWith(FILE_SUFFIX) || key.length === FILE_SUFFIX.length || path === undefined) {
+    const isOwnFileVariable =
+      key.startsWith(VARIABLE_PREFIX) &&
+      key.endsWith(FILE_SUFFIX) &&
+      key.length > VARIABLE_PREFIX.length + FILE_SUFFIX.length;
+    if (!isOwnFileVariable || path === undefined) {
       continue;
     }
     const target = key.slice(0, -FILE_SUFFIX.length);

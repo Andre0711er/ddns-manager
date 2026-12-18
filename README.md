@@ -55,7 +55,7 @@ All settings are environment variables. Each one can also be read from a file (D
 | `DDNS_ALLOW_QUERY_CREDENTIALS` | `false` | Also accept `username`/`password` query parameters for clients without Basic Auth |
 | `DDNS_PROVIDER_MODE` | `live` | `live` writes to the DNS providers; `dry-run` only logs the changes it would make (shadow operation) |
 | `DDNS_HETZNER_API_TOKEN` | – | Hetzner Cloud API token with write access to the DNS zones; best passed as `DDNS_HETZNER_API_TOKEN_FILE` |
-| `DDNS_APP_SECRET` | – | At least 32 random characters; key for encrypting stored secrets. Required for webhooks and two-factor sign-in; best passed as `DDNS_APP_SECRET_FILE` |
+| `DDNS_APP_SECRET` | – | At least 32 random characters; key for encrypting stored secrets. Required for webhooks, two-factor sign-in and showing a client configuration again; best passed as `DDNS_APP_SECRET_FILE` |
 | `DDNS_WEBHOOK_ALLOWED_TARGETS` | – | Comma-separated IPs/CIDR ranges that webhooks may reach although they are private, or over plain HTTP (e.g. an internal n8n) |
 | `DDNS_SESSION_IDLE_TIMEOUT` | `30m` | A web session ends after this long without a request |
 | `DDNS_SESSION_MAX_AGE` | `12h` | A web session ends this long after the sign-in |
@@ -79,6 +79,24 @@ curl -fsS -u "$DDNS_USER:$DDNS_SECRET" "https://dyndns.example.com/nic/update?ho
 
 Address parameters: `myip` (IPv4, IPv6 or both comma-separated), `myipv4`/`ipv4`, `myipv6`/`ipv6`/`ip6`. Without any, the caller's address is used. Only the families sent are changed; non-public addresses are rejected unless the host allows them.
 
+## Update scripts
+
+For each host the UI offers ready-made update scripts, filled in with the host name and its credentials:
+
+| Script | For | Needs |
+|---|---|---|
+| Shell script with curl | Linux, macOS, routers; run from cron | `curl`, and `dig` or `nslookup` |
+| Shell script with wget | Systems without curl (GNU or BusyBox wget) | `wget`, and `dig` or `nslookup`; `openssl` when the local resolver may be down |
+| PowerShell script | Windows 10 1803 or later; run from the task scheduler | Windows PowerShell 5.1 or PowerShell 7 (uses the built-in `curl.exe`) |
+
+Each run compares the public IPv4 and IPv6 address with the published A and AAAA records and sends one update only when they differ; changes and errors go to a log file. The scripts do not depend on the local DNS resolver:
+
+- **Lookups** go to public DNS servers given by address (Cloudflare, Google, Quad9, OpenDNS; IPv4 first, then IPv6), one after the other until one answers.
+- **The own address** comes from DNS servers that answer with the caller's address (OpenDNS, Google, Cloudflare), so no name has to be resolved; web services (ipify, icanhazip) are the fallback, reached at the addresses the public DNS servers give.
+- **The update** goes to the server's IPv4 address from the public DNS servers, then its IPv6 address, and only last through the local resolver. curl and `curl.exe` use `--resolve`, which keeps certificate checks for the server's name; the wget script uses `openssl s_client` with the same check when wget cannot resolve the name.
+
+Install instructions (cron line, Windows scheduled task, file permissions) are at the top of each script. The scripts contain the update secret: keep them readable for their owner only.
+
 ## DNS sync
 
 Every change (a new address from the update API, a change in the admin UI, an import) is written to an outbox in the same database transaction and pushed to the domain's DNS provider right away. The client gets its `good` as soon as the change is stored; it does not wait for Hetzner.
@@ -90,7 +108,7 @@ Every change (a new address from the update API, a change in the admin UI, an im
 
 ## Web UI
 
-Sign in at `/` with an account (see below). The UI shows a dashboard, the hosts with their addresses, DNS records and update log, CNAMEs and the update log; administrators also manage domains, webhooks (with delivery log and test events) and users, and see the audit log and the settings in effect. Every user can see and end their sessions on the profile page. A new host or a new update secret is shown exactly once, together with ready-to-use configurations for curl, FRITZ!Box, ddclient and inadyn.
+Sign in at `/` with an account (see below). The UI shows a dashboard, the hosts with their addresses, DNS records and update log, CNAMEs and the update log; administrators also manage domains, webhooks (with delivery log and test events) and users, and see the audit log and the settings in effect. Every user can see and end their sessions on the profile page. A new host or a new update secret is shown with the [update scripts](#update-scripts) and ready-to-use configurations for curl, FRITZ!Box, ddclient and inadyn. With `DDNS_APP_SECRET` set, an encrypted copy of the update secret is kept, so the host's owner or an administrator can show this page again under "Client configuration" after entering their own password (recorded in the audit log).
 
 The UI is server-rendered HTML with [htmx](https://htmx.org) 4 (self-hosted, pinned) and works without JavaScript; with it, navigation and forms update in place. A strict Content Security Policy allows no inline scripts or styles.
 

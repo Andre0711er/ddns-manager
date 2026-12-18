@@ -24,6 +24,7 @@ import {
 } from "../domain/entities.js";
 import { createUlidGenerator } from "../domain/ulid.js";
 import { createPasswordHasher } from "../infrastructure/crypto/password.js";
+import { createSecretBox } from "../infrastructure/crypto/secret-box.js";
 import { generatePassword } from "../infrastructure/crypto/tokens.js";
 import { totpAlgorithm } from "../infrastructure/crypto/totp.js";
 import { Database } from "../infrastructure/db/database.js";
@@ -147,6 +148,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         passwordHasher,
         clock,
         newId,
+        secretBox: config.appSecret === undefined ? null : createSecretBox(config.appSecret),
       });
       const plan = await importer.plan(legacy as NonNullable<typeof legacy>, {
         zones: args.zones,
@@ -273,6 +275,7 @@ function describePlan(plan: ImportPlan, out: (line: string) => void): void {
         ...(host.address === null ? [] : [`address ${host.address.text}`]),
         ...(host.ttl === null ? [] : [`TTL ${host.ttl}`]),
         ...(host.secretHash === null ? [] : ["password"]),
+        ...(host.secretHash === null && host.secretEnc !== null ? ["copy of the password"] : []),
         ...(host.allowPrivateIps === null ? [] : ["allow private addresses"]),
       ];
       out(`~ host ${host.fqdn}: ${changes.join(", ")}`);

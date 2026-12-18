@@ -80,6 +80,20 @@ test("an administrator sets up a host that a client then updates", async ({ page
     await expectAccessible(page, "host detail");
   });
 
+  await test.step("the client configuration is shown again after the password", async () => {
+    await page.getByRole("link", { name: "Client configuration" }).click();
+    await expectAccessible(page, "client configuration form");
+    await page.getByLabel("Your password").fill(NEW_PASSWORD);
+    await page.getByRole("button", { name: "Show configuration" }).click();
+    await expect(page.locator("#update-secret")).toHaveText(secret);
+    await expect(page.locator("#script-curl")).toContainText("DDNS_HOST='home.dyndns.example.com'");
+    await page.getByText("Update script for Windows (PowerShell)").click();
+    const download = page.waitForEvent("download");
+    await page.locator('[data-download="script-powershell"]').click();
+    expect((await download).suggestedFilename()).toBe("ddns-update-home.dyndns.example.com.ps1");
+    await expectAccessible(page, "client configuration");
+  });
+
   await test.step("the other pages are accessible", async () => {
     for (const [path, name] of [
       ["/hosts", "hosts"],

@@ -176,6 +176,8 @@ export interface NewHost {
   readonly ttl: number;
   readonly updateUsername: string;
   readonly updateSecretHash: string;
+  /** Encrypted copy of the update secret (SecretBox, context `update-secret`). */
+  readonly updateSecretEnc?: string | null;
   readonly ipv4?: IpAddress | null;
   readonly ipv6?: IpAddress | null;
   readonly ipv4Enabled?: boolean;
@@ -193,6 +195,7 @@ export interface HostChanges {
   readonly ttl?: number;
   readonly updateUsername?: string;
   readonly updateSecretHash?: string;
+  readonly updateSecretEnc?: string | null;
   readonly ipv4Enabled?: boolean;
   readonly ipv6Enabled?: boolean;
   readonly allowPrivateIps?: boolean;

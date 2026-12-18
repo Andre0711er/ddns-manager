@@ -38,6 +38,7 @@ function toHost(row: SqlRow): Host {
     ttl: integer(row, "ttl"),
     updateUsername: text(row, "update_username"),
     updateSecretHash: text(row, "update_secret_hash"),
+    updateSecretEnc: nullableText(row, "update_secret_enc"),
     ownerUserId: nullableInteger(row, "owner_user_id"),
     description: text(row, "description"),
     enabled: bool(row, "enabled"),
@@ -55,6 +56,7 @@ const CHANGE_COLUMNS: {
   ttl: (value) => ["ttl", value],
   updateUsername: (value) => ["update_username", value],
   updateSecretHash: (value) => ["update_secret_hash", value],
+  updateSecretEnc: (value) => ["update_secret_enc", value],
   ipv4Enabled: (value) => ["ipv4_enabled", flag(value)],
   ipv6Enabled: (value) => ["ipv6_enabled", flag(value)],
   allowPrivateIps: (value) => ["allow_private_ips", flag(value)],
@@ -82,9 +84,9 @@ export class SqliteHostRepository implements HostRepository {
       this.db.run(
         `INSERT INTO hosts (domain_id, hostname, ipv4, ipv4_updated_at, ipv6, ipv6_updated_at,
            ipv4_enabled, ipv6_enabled, allow_private_ips, ttl, update_username, update_secret_hash,
-           owner_user_id, description, enabled, created_at, updated_at)
+           update_secret_enc, owner_user_id, description, enabled, created_at, updated_at)
          VALUES (:domainId, :hostname, :ipv4, :ipv4At, :ipv6, :ipv6At, :ipv4Enabled, :ipv6Enabled,
-           :allowPrivateIps, :ttl, :updateUsername, :updateSecretHash, :ownerUserId, :description,
+           :allowPrivateIps, :ttl, :updateUsername, :updateSecretHash, :updateSecretEnc, :ownerUserId, :description,
            :enabled, :now, :now)`,
         {
           domainId: host.domainId,
@@ -99,6 +101,7 @@ export class SqliteHostRepository implements HostRepository {
           ttl: host.ttl,
           updateUsername: host.updateUsername,
           updateSecretHash: host.updateSecretHash,
+          updateSecretEnc: host.updateSecretEnc ?? null,
           ownerUserId: host.ownerUserId ?? null,
           description: host.description ?? "",
           enabled: flag(host.enabled ?? true),

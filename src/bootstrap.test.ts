@@ -59,6 +59,7 @@ describe("bootstrap", () => {
             "3-webhook-queue",
             "4-audit-username",
             "5-two-factor",
+            "6-update-secret-copy",
           ],
         }),
       );
@@ -139,7 +140,14 @@ describe("bootstrap", () => {
     try {
       expect(second.repositories.settings.get("marker")).toBe("1");
       expect(entries.filter((e) => e.msg === "database ready").map((e) => e["applied"])).toEqual([
-        ["1-initial", "2-sync-state-zone", "3-webhook-queue", "4-audit-username", "5-two-factor"],
+        [
+          "1-initial",
+          "2-sync-state-zone",
+          "3-webhook-queue",
+          "4-audit-username",
+          "5-two-factor",
+          "6-update-secret-copy",
+        ],
         [],
       ]);
       expect(existsSync(join(dir, "backups"))).toBe(false);

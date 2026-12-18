@@ -3,8 +3,10 @@ import { createTestDatabase, ip, seedDomain, seedHost } from "../../test/helpers
 import { fastHasher } from "../../test/helpers/hasher.js";
 import type { Host } from "../domain/entities.js";
 import type { AnyDomainEvent } from "../domain/events.js";
+import { createSecretBox } from "../infrastructure/crypto/secret-box.js";
 import { audit, SYSTEM } from "./actor.js";
 import { ValidationError } from "./errors.js";
+import { UPDATE_SECRET_CONTEXT } from "./host-service.js";
 import {
   type ImportOptions,
   LAST_LOG_ID_KEY,
@@ -13,7 +15,9 @@ import {
   LegacyImportService,
 } from "./legacy-import.js";
 
-function setup() {
+const BOX = createSecretBox("a".repeat(40));
+
+function setup(options: { readonly withBox?: boolean } = {}) {
   const test = createTestDatabase();
   let n = 0;
   const service = new LegacyImportService({
@@ -21,6 +25,7 @@ function setup() {
     passwordHasher: fastHasher,
     clock: test.clock,
     newId: () => `01JFQ7Z3K2M8X4N6P9R1S${String(++n).padStart(5, "0")}`,
+    ...(options.withBox === true ? { secretBox: BOX } : {}),
   });
   const events = () =>
     test.db
@@ -615,5 +620,63 @@ describe("LegacyImportService, notes", () => {
       null,
       null,
     ]);
+  });
+});
+
+describe("LegacyImportService, copies of the update secrets", () => {
+  const copyOf = (value: Host | null) =>
+    value?.updateSecretEnc === null || value === null
+      ? null
+      : BOX.open(value.updateSecretEnc, UPDATE_SECRET_CONTEXT);
+
+  it("stores no copy without an app secret", async () => {
+    const { run, repositories } = setup();
+    await run(SAMPLE);
+
+    expect(repositories.hosts.findByFqdn("home.dyndns.example.com")?.updateSecretEnc).toBeNull();
+  });
+
+  it("stores an encrypted copy of each imported password", async () => {
+    const { run, repositories } = setup({ withBox: true });
+    const { plan } = await run(SAMPLE);
+
+    expect(plan.hosts[0]).toMatchObject({ kind: "create", secretEnc: expect.any(String) });
+    expect(copyOf(repositories.hosts.findByFqdn("home.dyndns.example.com"))).toBe("home-secret");
+    expect(copyOf(repositories.hosts.findByFqdn("office.dyndns.example.com"))).toBe(
+      "office-secret",
+    );
+  });
+
+  it("adds the missing copy of a matching password, and replaces it with a new password", async () => {
+    const first = setup();
+    await first.run(SAMPLE);
+    const withBox = new LegacyImportService({
+      repositories: first.repositories,
+      passwordHasher: fastHasher,
+      clock: first.clock,
+      newId: () => "01JFQ7Z3K2M8X4N6P9R1S99999",
+      secretBox: BOX,
+    });
+
+    const plan = await withBox.plan(SAMPLE, OPTIONS);
+    expect(plan.hosts).toEqual([
+      expect.objectContaining({ kind: "update", secretHash: null, secretEnc: expect.any(String) }),
+      expect.objectContaining({ kind: "update", secretHash: null, secretEnc: expect.any(String) }),
+    ]);
+    withBox.apply(plan);
+    const home = first.repositories.hosts.findByFqdn("home.dyndns.example.com");
+    expect(copyOf(home)).toBe("home-secret");
+    expect(first.repositories.auditLog.list({ limit: 1 })[0]?.action).not.toBe(
+      "host.secret_regenerated",
+    );
+    expect((await withBox.plan(SAMPLE, OPTIONS)).hosts.map((item) => item.kind)).toEqual([
+      "unchanged",
+      "unchanged",
+    ]);
+
+    withBox.apply(
+      await withBox.plan({ ...SAMPLE, hosts: [host({ password: "changed" })] }, OPTIONS),
+    );
+    expect(copyOf(first.repositories.hosts.findByFqdn("home.dyndns.example.com"))).toBe("changed");
   });
 });

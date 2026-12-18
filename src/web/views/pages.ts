@@ -9,6 +9,7 @@ import type {
 } from "../../domain/entities.js";
 import { MAX_TTL, MIN_TTL } from "../../domain/records.js";
 import type { Snippet } from "../../domain/snippets.js";
+import type { ScriptTool, UpdateScript } from "../../domain/update-scripts.js";
 import {
   type BadgeKind,
   badge,
@@ -163,6 +164,7 @@ export function hostDetailBody({
 }): SafeHtml {
   return html`<div class="page-header"><h1>${host.fqdn}</h1>
 <div class="actions"><a class="button" href="/hosts/${host.id}/edit">Edit</a>
+<a class="button" href="/hosts/${host.id}/configuration">Client configuration</a>
 ${postButton({ action: `/hosts/${host.id}/secret`, csrfToken, label: "New update secret", confirm: "Create a new update secret? The old one stops working at once." })}
 ${isAdmin ? postButton({ action: `/hosts/${host.id}/delete`, csrfToken, label: "Delete", kind: "danger", confirm: `Delete ${host.fqdn} and its DNS records?` }) : ""}</div></div>
 <div class="grid">
@@ -251,35 +253,113 @@ ${textarea({ name: "description", label: "Description", form })}
 </form>`;
 }
 
-/** Shown once after a host was created or got a new secret. */
+/** Why the client configuration is shown. */
+export type SecretPageMode = "created" | "regenerated" | "shown";
+
+const SCRIPT_TITLES: Readonly<
+  Record<ScriptTool, { readonly title: string; readonly description: string }>
+> = {
+  curl: {
+    title: "Update script for Linux, macOS and routers (curl)",
+    description:
+      "A POSIX shell script for cron, e.g. every 5 minutes. Needs curl and dig or nslookup. Install and cron line are at the top of the script.",
+  },
+  wget: {
+    title: "Update script for minimal systems (wget)",
+    description:
+      "The same script with wget (GNU or BusyBox) for systems without curl. Without a working local resolver it needs openssl to reach the server.",
+  },
+  powershell: {
+    title: "Update script for Windows (PowerShell)",
+    description:
+      "For the Windows task scheduler, e.g. every 5 minutes. Uses curl.exe from Windows 10 1803 or later. The commands to install it are at the top of the script.",
+  },
+};
+
+/** The update secret with update scripts and client snippets: after creation, a new secret, or a password confirmation. */
 export function secretBody({
   host,
   secret,
+  scripts,
   snippets,
-  created,
+  mode,
+  canShowAgain,
 }: {
   readonly host: Host;
   readonly secret: string;
+  readonly scripts: readonly UpdateScript[];
   readonly snippets: readonly Snippet[];
-  readonly created: boolean;
+  readonly mode: SecretPageMode;
+  /** Whether a copy of the secret is stored, so this page can be shown again later. */
+  readonly canShowAgain: boolean;
 }): SafeHtml {
-  return html`<h1>${created ? `Host ${host.fqdn} created` : `New update secret for ${host.fqdn}`}</h1>
-<div class="notice warn" role="alert">This secret is shown only now. Store it in the client configuration before you leave this page.</div>
+  const title =
+    mode === "created"
+      ? `Host ${host.fqdn} created`
+      : mode === "regenerated"
+        ? `New update secret for ${host.fqdn}`
+        : `Client configuration for ${host.fqdn}`;
+  const notice =
+    mode === "shown"
+      ? "This page shows the update secret. Do not share it; anyone with it can change the addresses of this host."
+      : canShowAgain
+        ? "Store the secret in the client now. Later, this page can be shown again from the host page after entering your password."
+        : "This secret is shown only now. Store it in the client configuration before you leave this page.";
+  return html`<h1>${title}</h1>
+<div class="notice warn" role="alert">${notice}</div>
 <div class="card">
 <div class="field"><span>Update username</span><code id="update-username" class="secret">${host.updateUsername}</code></div>
 <div class="field"><span>Update secret</span><code id="update-secret" class="secret">${secret}</code>
 <div class="actions"><button type="button" data-copy="update-secret">Copy secret</button></div></div>
 </div>
-<h2>Client configuration</h2>
+<h2>Update scripts</h2>
+<p class="muted">Each script compares the public addresses with the published DNS records and sends an update only when they differ. It works without a local DNS resolver: names are looked up at public DNS servers given by address, with several fallbacks.</p>
+${scripts.map((script) => {
+  const id = `script-${script.tool}`;
+  const { title: scriptTitle, description } = SCRIPT_TITLES[script.tool];
+  return html`<details class="card"${script.tool === "curl" ? html` open` : ""}><summary>${scriptTitle}</summary>
+<p class="muted">${description} File name: <code>${script.filename}</code></p>
+<pre id="${id}" tabindex="0" aria-label="${scriptTitle}">${script.content}</pre>
+<div class="actions"><button type="button" data-copy="${id}">Copy</button>
+<button type="button" data-download="${id}" data-filename="${script.filename}">Download</button></div></details>`;
+})}
+<h2>Other clients</h2>
 ${snippets.map(
-  (
-    snippet,
-  ) => html`<details class="card"${snippet.id === "curl" ? html` open` : ""}><summary>${snippet.title}</summary>
+  (snippet) => html`<details class="card"><summary>${snippet.title}</summary>
 <p class="muted">${snippet.description}</p>
 <pre id="snippet-${snippet.id}" tabindex="0" aria-label="${snippet.title} configuration">${snippet.content}</pre>
 <button type="button" data-copy="snippet-${snippet.id}">Copy</button></details>`,
 )}
 <p><a class="button primary" href="/hosts/${host.id}">Done</a></p>`;
+}
+
+/** Asks for the user's password before the client configuration (with the update secret) is shown. */
+export function configurationFormBody({
+  host,
+  unavailable,
+  form,
+  csrfToken,
+}: {
+  readonly host: Host;
+  /** Why it cannot be shown; `null` if it can. */
+  readonly unavailable: string | null;
+  readonly form: FormState;
+  readonly csrfToken: string;
+}): SafeHtml {
+  return html`<h1>Client configuration for ${host.fqdn}</h1>
+${
+  unavailable === null
+    ? html`<p>The update scripts and client configurations contain the update secret. Enter your password to show them.</p>
+${formError(form)}
+<form class="stack card" method="post" action="/hosts/${host.id}/configuration">
+${csrfInput(csrfToken)}
+${field({ name: "password", label: "Your password", form: { ...form, values: {} }, type: "password", required: true, autocomplete: "current-password" })}
+<div class="actions"><button type="submit" class="primary">Show configuration</button>
+<a href="/hosts/${host.id}">Cancel</a></div>
+</form>`
+    : html`<div class="notice warn">${unavailable}</div>
+<p><a class="button" href="/hosts/${host.id}">Back to the host</a></p>`
+}`;
 }
 
 // --- CNAMEs --------------------------------------------------------------------

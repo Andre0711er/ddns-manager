@@ -3,6 +3,7 @@ import { AuthService } from "./application/auth-service.js";
 import { DnsSyncService } from "./application/dns-sync.js";
 import { DomainService } from "./application/domain-service.js";
 import { HostService, SECRET_LENGTH } from "./application/host-service.js";
+import { PasswordConfirmation } from "./application/password-confirmation.js";
 import {
   type Clock,
   type DnsProvider,
@@ -165,7 +166,7 @@ export async function bootstrap({
     if (config.appSecret === undefined) {
       log.warn("DDNS_APP_SECRET is not set: webhooks cannot be created or delivered");
     }
-    // Webhook signing secrets and TOTP secrets are both encrypted with the app secret.
+    // Webhook signing secrets, TOTP secrets and copies of update secrets are encrypted with the app secret.
     const secretBox = config.appSecret === undefined ? null : createSecretBox(config.appSecret);
     const webhooks = new WebhookService({
       repositories,
@@ -267,6 +268,8 @@ export async function bootstrap({
       newSecret: () => generatePassword(SECRET_LENGTH),
       clock,
       newId,
+      secretBox,
+      passwordConfirmation: new PasswordConfirmation({ passwordHasher, clock, verificationGate }),
     });
     const domains = new DomainService({ repositories, clock, newId });
     const secureCookies = config.baseUrl.protocol === "https:";

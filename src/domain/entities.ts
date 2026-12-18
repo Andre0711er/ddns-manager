@@ -87,6 +87,8 @@ export interface Host {
   readonly ttl: number;
   readonly updateUsername: string;
   readonly updateSecretHash: string;
+  /** The update secret encrypted with the app secret; `null` if no copy is stored. */
+  readonly updateSecretEnc: string | null;
   readonly ownerUserId: number | null;
   readonly description: string;
   readonly enabled: boolean;

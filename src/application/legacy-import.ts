@@ -14,7 +14,7 @@ import { type IpAddress, isPublicIp, parseIp } from "../domain/ip.js";
 import { MAX_TTL, MIN_TTL } from "../domain/records.js";
 import { audit, eventActor, SYSTEM } from "./actor.js";
 import { ValidationError } from "./errors.js";
-import { UPDATE_USERNAME_PATTERN } from "./host-service.js";
+import { UPDATE_SECRET_CONTEXT, UPDATE_USERNAME_PATTERN } from "./host-service.js";
 import type {
   AuditLogRepository,
   Clock,
@@ -24,6 +24,7 @@ import type {
   NewUpdateLogEntry,
   OutboxRepository,
   PasswordHasher,
+  SecretBox,
   SettingsRepository,
   TransactionRunner,
   UpdateLogRepository,
@@ -94,6 +95,8 @@ export type HostImport =
       readonly ttl: number;
       readonly updateUsername: string;
       readonly secretHash: string;
+      /** Encrypted copy of the legacy password; `null` without DDNS_APP_SECRET. */
+      readonly secretEnc: string | null;
       readonly address: IpAddress | null;
       readonly addressAt: string | null;
     }
@@ -104,6 +107,11 @@ export type HostImport =
       readonly fqdn: string;
       readonly ttl: number | null;
       readonly secretHash: string | null;
+      /**
+       * Encrypted copy of the legacy password: with a new secret, or to add the
+       * missing copy of a secret that matches it.
+       */
+      readonly secretEnc: string | null;
       /** `true` when the imported address is not public and the host did not allow that yet. */
       readonly allowPrivateIps: true | null;
       readonly address: IpAddress | null;
@@ -166,6 +174,11 @@ export interface LegacyImportDependencies {
   readonly passwordHasher: PasswordHasher;
   readonly clock: Clock;
   readonly newId: () => string;
+  /**
+   * Stores an encrypted copy of each imported password, so its client
+   * configuration can be shown again. `null` (the default) without DDNS_APP_SECRET.
+   */
+  readonly secretBox?: SecretBox | null;
 }
 
 export class LegacyImportService {
@@ -345,6 +358,7 @@ export class LegacyImportService {
             ttl: item.ttl,
             updateUsername: item.updateUsername,
             updateSecretHash: item.secretHash,
+            updateSecretEnc: item.secretEnc,
             ...addressFields(item.address),
             allowPrivateIps: item.address !== null && !isPublicIp(item.address),
             ...(item.addressAt === null ? {} : { addressesUpdatedAt: item.addressAt }),
@@ -472,7 +486,10 @@ export class LegacyImportService {
       const takeAddress = differs && newer ? address : null;
       const allowPrivateIps =
         takeAddress !== null && !isPublicIp(takeAddress) && !existing.allowPrivateIps ? true : null;
-      if (!takePassword && takeAddress === null && existing.ttl === ttl) {
+      // A matching secret without a stored copy (imported without DDNS_APP_SECRET) gets one now.
+      const addCopy = passwordMatches && existing.updateSecretEnc === null;
+      const secretEnc = takePassword || addCopy ? this.#seal(password) : null;
+      if (!takePassword && secretEnc === null && takeAddress === null && existing.ttl === ttl) {
         return { kind: "unchanged", legacyId: legacy.id, fqdn: name };
       }
       return {
@@ -482,6 +499,7 @@ export class LegacyImportService {
         fqdn: name,
         ttl: existing.ttl === ttl ? null : ttl,
         secretHash: takePassword ? await this.#deps.passwordHasher.hash(password) : null,
+        secretEnc,
         allowPrivateIps,
         address: takeAddress,
         addressAt: legacy.lastUpdate,
@@ -511,6 +529,7 @@ export class LegacyImportService {
       ttl,
       updateUsername,
       secretHash: await this.#deps.passwordHasher.hash(password),
+      secretEnc: this.#seal(password),
       address,
       addressAt: address === null ? null : legacy.lastUpdate,
     };
@@ -522,6 +541,7 @@ export class LegacyImportService {
     const changes = {
       ...(item.ttl === null ? {} : { ttl: item.ttl }),
       ...(item.secretHash === null ? {} : { updateSecretHash: item.secretHash }),
+      ...(item.secretEnc === null ? {} : { updateSecretEnc: item.secretEnc }),
       ...(item.allowPrivateIps === null ? {} : { allowPrivateIps: true }),
     };
     let after = Object.keys(changes).length === 0 ? before : hosts.update(item.hostId, changes);
@@ -567,6 +587,11 @@ export class LegacyImportService {
         }),
       );
     }
+  }
+
+  #seal(password: string): string | null {
+    const box = this.#deps.secretBox ?? null;
+    return box === null ? null : box.seal(password, UPDATE_SECRET_CONTEXT);
   }
 
   /** Whether the host's current update secret was set by an import (not in the UI). */

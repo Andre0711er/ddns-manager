@@ -19,6 +19,7 @@ import type {
   UserRepository,
 } from "./ports.js";
 import { FixedWindowRateLimiter, type RateLimit } from "./rate-limiter.js";
+import type { SecondFactor, SecondFactorMethod } from "./two-factor-service.js";
 import { callerKey } from "./update-service.js";
 import { GATE_RETRY_AFTER_MS, VerificationGate } from "./verification-gate.js";
 
@@ -61,6 +62,10 @@ export interface AuthServiceDependencies {
   readonly limits?: Partial<LoginLimits>;
   /** Shared with the update API in production, so both together stay within the limit. */
   readonly verificationGate?: VerificationGate;
+  /** Two-factor sign-in; without it, a password is enough. */
+  readonly secondFactor?: SecondFactor;
+  /** Pending second factors kept at most (oldest dropped first). Default 10 000. */
+  readonly maxChallenges?: number;
 }
 
 export interface LoginAttempt {
@@ -80,7 +85,33 @@ export type LoginResult =
       readonly user: User;
     }
   | { readonly ok: false; readonly reason: "invalid" }
-  | { readonly ok: false; readonly reason: "rate_limited"; readonly retryAfterMs: number };
+  | { readonly ok: false; readonly reason: "rate_limited"; readonly retryAfterMs: number }
+  /** Password correct, a code is needed next; `challenge` goes into a short-lived cookie. */
+  | { readonly ok: false; readonly reason: "second_factor"; readonly challenge: string }
+  /** Wrong code; the challenge stays valid for a few more tries. */
+  | { readonly ok: false; readonly reason: "invalid_code" }
+  /** The challenge is unknown, expired or used up: sign in again. */
+  | { readonly ok: false; readonly reason: "expired" };
+
+export interface SecondFactorAttempt {
+  readonly challenge: string | undefined;
+  readonly code: string;
+  readonly ip: IpAddress | null;
+  readonly userAgent: string | null;
+}
+
+/** How long the code may take after the password, and how many wrong codes it gets. */
+export const SECOND_FACTOR_TTL_MS = 5 * 60_000;
+export const SECOND_FACTOR_ATTEMPTS = 5;
+const DEFAULT_MAX_CHALLENGES = 10_000;
+
+interface Challenge {
+  readonly userId: number;
+  readonly expiresAt: number;
+  readonly addressKey: string;
+  readonly accountKey: string;
+  attempts: number;
+}
 
 export interface Authenticated {
   readonly user: User;
@@ -106,10 +137,14 @@ export class AuthService {
   readonly #knownAddresses = new Map<string, string[]>();
 
   readonly #gate: VerificationGate;
+  /** Pending second factors by the hash of their challenge token. */
+  readonly #challenges = new Map<string, Challenge>();
+  readonly #maxChallenges: number;
 
   constructor(dependencies: AuthServiceDependencies) {
     this.#deps = dependencies;
     this.#gate = dependencies.verificationGate ?? new VerificationGate();
+    this.#maxChallenges = dependencies.maxChallenges ?? DEFAULT_MAX_CHALLENGES;
     const limits = { ...DEFAULT_LOGIN_LIMITS, ...dependencies.limits };
     this.#addressFailures = new FixedWindowRateLimiter(limits.addressFailures, dependencies.clock);
     this.#accountFailures = new FixedWindowRateLimiter(limits.accountFailures, dependencies.clock);
@@ -121,7 +156,7 @@ export class AuthService {
    * password; unknown users cost the same hashing work as known ones.
    */
   async login(attempt: LoginAttempt): Promise<LoginResult> {
-    const { users, sessions, auditLog } = this.#deps.repositories;
+    const { users } = this.#deps.repositories;
     const addressKey = callerKey(attempt.ip);
     const login = attempt.login.trim().toLowerCase();
     const user = login === "" ? null : users.findByLogin(login);
@@ -168,6 +203,82 @@ export class AuthService {
       return { ok: false, reason: "invalid" };
     }
 
+    if (this.#deps.secondFactor?.isEnabled(user) === true) {
+      return {
+        ok: false,
+        reason: "second_factor",
+        challenge: this.#challenge(user, addressKey, accountKey),
+      };
+    }
+    return this.#openSession(user, addressKey, accountKey, attempt, null);
+  }
+
+  /**
+   * The second step of a sign-in with two-factor sign-in: checks the TOTP or
+   * recovery code for the challenge from `login` and opens the session.
+   */
+  async completeSecondFactor(attempt: SecondFactorAttempt): Promise<LoginResult> {
+    const key = attempt.challenge === undefined ? null : this.#deps.tokens.hash(attempt.challenge);
+    const challenge = key === null ? undefined : this.#challenges.get(key);
+    const user =
+      challenge === undefined || challenge.expiresAt <= this.#deps.clock.now()
+        ? null
+        : this.#deps.repositories.users.findById(challenge.userId);
+    if (key === null || challenge === undefined || user === null || user.disabledAt !== null) {
+      if (key !== null) this.#challenges.delete(key);
+      return { ok: false, reason: "expired" };
+    }
+    // Addresses that signed in before stay allowed while the account is under
+    // attack, as in the password step, so an attacker cannot lock the owner out.
+    const known =
+      this.#knownAddresses.get(challenge.accountKey)?.includes(challenge.addressKey) ?? false;
+    const decision = this.#accountFailures.check(challenge.accountKey);
+    if (!decision.allowed && !known) {
+      return { ok: false, reason: "rate_limited", retryAfterMs: decision.retryAfterMs };
+    }
+    const method = await (this.#deps.secondFactor as SecondFactor).verifyLogin(user, attempt.code);
+    if (method === null) {
+      this.#addressFailures.hit(challenge.addressKey);
+      this.#accountFailures.hit(challenge.accountKey);
+      this.#deps.logger.warn({ ip: attempt.ip?.text ?? null }, "second factor failed");
+      challenge.attempts++;
+      if (challenge.attempts >= SECOND_FACTOR_ATTEMPTS) {
+        this.#challenges.delete(key);
+        return { ok: false, reason: "expired" };
+      }
+      return { ok: false, reason: "invalid_code" };
+    }
+    this.#challenges.delete(key);
+    return this.#openSession(user, challenge.addressKey, challenge.accountKey, attempt, method);
+  }
+
+  #challenge(user: User, addressKey: string, accountKey: string): string {
+    const now = this.#deps.clock.now();
+    for (const [key, entry] of this.#challenges) {
+      const full = this.#challenges.size >= this.#maxChallenges;
+      if (entry.expiresAt <= now || full) {
+        this.#challenges.delete(key);
+      }
+    }
+    const token = this.#deps.tokens.generate();
+    this.#challenges.set(this.#deps.tokens.hash(token), {
+      userId: user.id,
+      expiresAt: now + SECOND_FACTOR_TTL_MS,
+      addressKey,
+      accountKey,
+      attempts: 0,
+    });
+    return token;
+  }
+
+  #openSession(
+    user: User,
+    addressKey: string,
+    accountKey: string,
+    attempt: Pick<LoginAttempt, "ip" | "userAgent">,
+    method: SecondFactorMethod | null,
+  ): LoginResult {
+    const { users, sessions, auditLog } = this.#deps.repositories;
     this.#rememberAddress(accountKey, addressKey);
     const token = this.#deps.tokens.generate();
     const now = this.#deps.clock.now();
@@ -187,6 +298,7 @@ export class AuthService {
         "auth.login",
         "user",
         user.id,
+        method === null ? null : { secondFactor: method },
       );
       return created;
     });

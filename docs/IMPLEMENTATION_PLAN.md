@@ -145,7 +145,7 @@ Notes:
 - [x] Bootstrap: CLI `user:create`/`user:reset-password`, initial admin via `DDNS_INITIAL_ADMIN_USERNAME`/`DDNS_INITIAL_ADMIN_PASSWORD(_FILE)`, forced password change
 - [x] Login rate limit (10 failures per address and per account in 15 min; addresses that signed in to the account before stay allowed, so an attacker cannot lock the owner out), one error message for every reason, unknown users cost the same hashing work; form bodies are limited to 16 KB
 - [x] Audit log (logins, logouts, password changes, user and webhook changes; diffs without secrets)
-- [ ] (M6b, optional) TOTP 2FA with recovery codes
+- [x] (M6b, optional) TOTP 2FA with recovery codes (done in M9b)
 
 Notes:
 
@@ -227,7 +227,7 @@ M9 is split: **M9a** (hardening and tests), **M9b** (TOTP two-factor sign-in, de
 - [x] (M9a) Security review against OWASP ASVS (level 2, relevant chapters): [SECURITY.md](SECURITY.md)
 - [x] (M9a) Abuse tests for the update API (rate limits, oversized/invalid parameters)
 - [x] (M9a) Accessibility check (axe in Playwright), as part of an end-to-end smoke test in CI
-- [ ] (M9b) TOTP 2FA with recovery codes, optional per user
+- [x] (M9b) TOTP 2FA with recovery codes, optional per user
 - [ ] (M9c) Complete the docs, release `v1.0.0`
 
 Notes (M9a):
@@ -237,6 +237,15 @@ Notes (M9a):
 - CI: `npm audit` for runtime dependencies, Dependabot, and a Playwright job that runs the smoke test with axe (WCAG 2.1 A/AA) against the built app.
 - Accessibility fixes found by axe: scrollable snippets and tables are focusable named regions; the green badge color has enough contrast.
 - The ddns-manager container drops all Linux capabilities.
+
+Notes (M9b):
+
+- Setup on the profile page: QR code (inline SVG from `uqr`'s encoder, so the strict CSP stays as it is) and the key for typing, then a code and the password to confirm. Only then is it on; the recovery codes are shown once and the user's other sessions end. Requiring the password keeps someone with a stolen session from locking the owner out.
+- Sign-in in two steps: after the password, a challenge (random token, only its hash kept in memory, 5 minutes, 5 wrong codes) goes into a `SameSite=Strict` cookie limited to `/login`; the code then opens the session. The audit entry of the sign-in records whether a TOTP or a recovery code was used.
+- Each TOTP code works once (`users.totp_last_step`), so a code seen over someone's shoulder cannot be replayed within its 30 s. Wrong codes count towards the account limit (with the known-address exemption of the password step) and a per-user code limit; wrong passwords on the profile page are limited the same way.
+- Recovery codes are stored as HMAC-SHA-256 under a key derived from the app secret: about 49 bits per code would be crackable from a plain hash in a leaked database.
+- The TOTP secret is encrypted with the app secret like webhook secrets; without `DDNS_APP_SECRET` the profile page explains that it is not available. A changed app secret locks such users out until a reset (operations guide).
+- Resets: administrators for other users (user page), `user:reset-2fa` for everyone (command line). Administrators turn their own off on the profile page with their password.
 
 ---
 

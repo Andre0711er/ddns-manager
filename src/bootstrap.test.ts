@@ -53,7 +53,13 @@ describe("bootstrap", () => {
       expect(entries).toContainEqual(
         expect.objectContaining({
           msg: "database ready",
-          applied: ["1-initial", "2-sync-state-zone", "3-webhook-queue", "4-audit-username"],
+          applied: [
+            "1-initial",
+            "2-sync-state-zone",
+            "3-webhook-queue",
+            "4-audit-username",
+            "5-two-factor",
+          ],
         }),
       );
       await expect
@@ -133,7 +139,7 @@ describe("bootstrap", () => {
     try {
       expect(second.repositories.settings.get("marker")).toBe("1");
       expect(entries.filter((e) => e.msg === "database ready").map((e) => e["applied"])).toEqual([
-        ["1-initial", "2-sync-state-zone", "3-webhook-queue", "4-audit-username"],
+        ["1-initial", "2-sync-state-zone", "3-webhook-queue", "4-audit-username", "5-two-factor"],
         [],
       ]);
       expect(existsSync(join(dir, "backups"))).toBe(false);

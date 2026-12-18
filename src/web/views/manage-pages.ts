@@ -1,4 +1,5 @@
 /** Pages for webhooks, users, the audit log, the profile and the settings. */
+import type { TotpSetup, TwoFactorStatus } from "../../application/two-factor-service.js";
 import { ALL_EVENTS, SUBSCRIBABLE_EVENT_TYPES } from "../../application/webhook-service.js";
 import type { AuditEntry, Session, User, Webhook, WebhookDelivery } from "../../domain/entities.js";
 import {
@@ -14,6 +15,7 @@ import {
   time,
 } from "./components.js";
 import { html, type SafeHtml } from "./html.js";
+import { qrSvg } from "./qr.js";
 
 /** Form field name of an event type checkbox. */
 export const eventField = (type: string) => `event:${type}`;
@@ -157,7 +159,7 @@ ${users.map(
   (
     user,
   ) => html`<tr><td><a href="/users/${user.id}">${user.username}</a></td><td>${user.email ?? ""}</td><td>${user.role}</td>
-<td>${user.disabledAt === null ? (user.mustChangePassword ? badge("must change password", "warn") : badge("active", "ok")) : badge("disabled", "danger")}</td>
+<td>${user.disabledAt === null ? (user.mustChangePassword ? badge("must change password", "warn") : badge("active", "ok")) : badge("disabled", "danger")}${user.totpEnabledAt === null ? "" : html` ${badge("2FA", "neutral")}`}</td>
 <td>${time(user.lastLoginAt)}</td></tr>`,
 )}
 </tbody></table></div>`;
@@ -185,6 +187,7 @@ ${
     ? ""
     : html`<div class="actions">
 ${postButton({ action: `/users/${user.id}/password`, csrfToken, label: "Reset password", confirm: `Give ${user.username} a new temporary password and end their sessions?` })}
+${user.totpEnabledAt === null && user.totpSecretEnc === null ? "" : postButton({ action: `/users/${user.id}/2fa/reset`, csrfToken, label: "Reset two-factor sign-in", confirm: `Turn off two-factor sign-in for ${user.username} and end their sessions? Use this when they lost their device.` })}
 ${postButton({ action: `/users/${user.id}/delete`, csrfToken, label: "Delete", kind: "danger", confirm: `Delete ${user.username}? Their hosts stay, without owner.` })}
 </div>`
 }
@@ -250,17 +253,21 @@ export function profileBody({
   sessions,
   currentIdHash,
   csrfToken,
+  twoFactor,
 }: {
   readonly user: User;
   readonly sessions: readonly Session[];
   readonly currentIdHash: string;
   readonly csrfToken: string;
+  readonly twoFactor: TwoFactorStatus;
 }): SafeHtml {
   return html`<h1>Profile</h1>
 <div class="card">
 <div><strong>${user.username}</strong> · ${user.role}${user.email === null ? "" : html` · ${user.email}`}</div>
 <p><a class="button" href="/account/password">Change password</a></p>
 </div>
+<h2>Two-factor sign-in</h2>
+<div class="card">${twoFactorSection(twoFactor, csrfToken)}</div>
 <h2>Sessions</h2>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Sessions"><table><thead><tr><th>Signed in</th><th>Last active</th><th>Address</th><th class="hide-small">Browser</th><th></th></tr></thead><tbody>
 ${sessions.map((session) => {
@@ -273,6 +280,60 @@ ${sessions.map((session) => {
   }</td></tr>`;
 })}
 </tbody></table></div>`;
+}
+
+function twoFactorSection(status: TwoFactorStatus, csrfToken: string): SafeHtml {
+  if (!status.available) {
+    return html`<p class="muted">Two-factor sign-in needs <code>DDNS_APP_SECRET</code> to be set on the server.</p>`;
+  }
+  if (!status.enabled) {
+    return html`<p>${badge("off", "warn")} Sign in with a code from an authenticator app in addition to your password.</p>
+<form method="post" action="/account/2fa/setup">${csrfInput(csrfToken)}<button type="submit" class="primary">Set up two-factor sign-in</button></form>`;
+  }
+  const passwordForm = (action: string, label: string, kind: string, confirm: string, id: string) =>
+    html`<form class="stack" method="post" action="${action}" hx-confirm="${confirm}">${csrfInput(csrfToken)}
+<div class="field"><label for="${id}">Password</label><input id="${id}" name="password" type="password" required autocomplete="current-password"></div>
+<div class="actions"><button type="submit"${kind === "" ? "" : html` class="${kind}"`}>${label}</button></div></form>`;
+  return html`<p>${badge("on", "ok")} ${status.unusedRecoveryCodes} of 10 recovery codes left.</p>
+<details><summary>New recovery codes</summary>
+${passwordForm("/account/2fa/recovery-codes", "Create new recovery codes", "", "Create new recovery codes? The old ones stop working.", "codes-password")}
+</details>
+<details><summary>Turn off</summary>
+${passwordForm("/account/2fa/disable", "Turn off two-factor sign-in", "danger", "Turn off two-factor sign-in?", "disable-password")}
+</details>`;
+}
+
+export function twoFactorSetupBody({
+  setup,
+  csrfToken,
+  form,
+}: {
+  readonly setup: TotpSetup;
+  readonly csrfToken: string;
+  readonly form: FormState;
+}): SafeHtml {
+  return html`<h1>Set up two-factor sign-in</h1>
+<div class="card stack">
+<p>1. Scan this QR code with an authenticator app (for example Aegis, 2FAS, Google Authenticator or 1Password), or enter the key by hand.</p>
+${qrSvg(setup.uri, "QR code for the authenticator app")}
+<div class="field"><span>Key</span><code id="totp-secret" class="secret">${setup.secret.replace(/(.{4})/g, "$1 ").trim()}</code>
+<div class="actions"><button type="button" data-copy="totp-secret">Copy key</button></div></div>
+<p>2. Enter the code the app shows, and your password.</p>
+${formError(form)}
+<form class="stack" method="post" action="/account/2fa/confirm">${csrfInput(csrfToken)}
+${field({ name: "code", label: "Code", form: { ...form, values: {} }, required: true, autocomplete: "one-time-code" })}
+${field({ name: "password", label: "Password", form: { ...form, values: {} }, type: "password", required: true, autocomplete: "current-password", hint: "Your password, to confirm that it is you." })}
+<div class="actions"><button type="submit" class="primary">Turn on</button> <a href="/account">Cancel</a></div>
+</form>
+</div>`;
+}
+
+export function recoveryCodesBody({ codes }: { readonly codes: readonly string[] }): SafeHtml {
+  return html`<h1>Recovery codes</h1>
+<div class="notice warn" role="alert">These codes are shown only now. Keep them somewhere safe: each one signs you in once if you lose your authenticator app.</div>
+<div class="card"><pre id="recovery-codes" tabindex="0" aria-label="Recovery codes">${codes.join("\n")}</pre>
+<div class="actions"><button type="button" data-copy="recovery-codes">Copy codes</button></div></div>
+<p><a class="button primary" href="/account">Done</a></p>`;
 }
 
 // --- settings ------------------------------------------------------------------

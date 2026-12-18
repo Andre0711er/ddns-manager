@@ -14,6 +14,12 @@ export interface User {
   readonly mustChangePassword: boolean;
   readonly disabledAt: string | null;
   readonly lastLoginAt: string | null;
+  /** The TOTP secret, encrypted with the app secret; set during setup and while enabled. */
+  readonly totpSecretEnc: string | null;
+  /** When two-factor sign-in was turned on; `null` while off (or during setup). */
+  readonly totpEnabledAt: string | null;
+  /** The last TOTP time step used to sign in, so a code works only once. */
+  readonly totpLastStep: number | null;
   readonly createdAt: string;
   readonly updatedAt: string;
 }

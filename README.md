@@ -9,7 +9,7 @@ It replaces a [docker-ddns-server](https://github.com/benjaminbear/docker-ddns-s
 - Event-driven sync to Hetzner Cloud DNS, plus signed webhooks on every change
 - Fully unit-tested, with coverage gates enforced in CI
 
-> **Status:** milestones M0–M8 and the hardening part of M9 are done (foundation, domain core, persistence, update API, DNS sync to Hetzner, webhooks, users and sign-in, admin UI, import from docker-ddns-server, deployment, security review, abuse and accessibility tests). TOTP two-factor sign-in and release 1.0 follow.
+> **Status:** milestones M0–M8 and M9a/M9b are done (foundation, domain core, persistence, update API, DNS sync to Hetzner, webhooks, users and sign-in with optional two-factor sign-in, admin UI, import from docker-ddns-server, deployment, security review, abuse and accessibility tests). Docs and release 1.0 follow.
 > The DynDNS features follow in the next milestones, see the [implementation plan](docs/IMPLEMENTATION_PLAN.md).
 
 ## Quick start
@@ -99,6 +99,8 @@ docker compose exec ddns-manager node dist/cli/main.js user:create admin --admin
 ```
 
 The command prints a temporary password that must be changed at the first sign-in. `user:reset-password <name>` replaces a forgotten password the same way. Sessions are stored server-side, end after 30 minutes without activity or 12 hours after the sign-in, and every admin action is recorded in the audit log.
+
+Every user can turn on two-factor sign-in on the profile page: a code from an authenticator app (TOTP) in addition to the password, with ten one-time recovery codes. It needs `DDNS_APP_SECRET`, which encrypts the TOTP secret. Administrators reset it for users who lost their device; `user:reset-2fa <name>` does the same on the command line, also for a locked-out administrator.
 
 ## Import from docker-ddns-server
 

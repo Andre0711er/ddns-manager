@@ -21,7 +21,8 @@ Status: ✅ met · ⚠️ partly met or accepted deviation · ➖ not applicable
 | 2.2.1 Same answer for unknown users | ✅ | Unknown usernames get a dummy Argon2id check and the same message (`verifyDummy`). |
 | 2.4 Credential storage | ✅ | Argon2id, 19 MiB, t=2, p=1 (OWASP recommendation); parameters read from stored hashes are bounded (`src/infrastructure/crypto/password.ts`). Update secrets are hashed the same way, including the ones imported from the legacy system. |
 | 2.5 Recovery | ✅ | No self-service reset. Administrators reset passwords; `user:reset-password` on the command line. Temporary passwords must be changed at the next sign-in. |
-| 2.7/2.8 Second factor | ⚠️ | TOTP is decision 5 of the implementation plan and follows before release 1.0 (M9b). |
+| 2.8 Second factor (TOTP) | ✅ | **New in M9b:** optional per user. RFC 6238 (SHA-1, 6 digits, 30 s, one period of drift), 160-bit secrets stored encrypted (AES-256-GCM with the app secret), each code works once (`totp_last_step`). The second step needs a challenge from the password step (5 minutes, 5 wrong codes); wrong codes count towards the account limit, with the same exemption for addresses the owner signed in from before as the password step (`src/application/two-factor-service.ts`, `src/infrastructure/crypto/totp.ts`). |
+| 2.5.6/2.6.2/2.8 Recovery | ✅ | Ten recovery codes, shown once, each usable once, stored as HMAC-SHA-256 under a key derived from the app secret, so a leaked database alone does not give them away. Turning it on, turning it off and new recovery codes all need the password (limited like codes, one check at a time), so a stolen session cannot lock the owner out or remove the second factor. An administrator can reset it for another user who lost their device; `user:reset-2fa` on the command line for a locked-out administrator. Setting it up ends the user's other sessions. |
 
 ## V3 Session management
 
@@ -85,7 +86,7 @@ Status: ✅ met · ⚠️ partly met or accepted deviation · ➖ not applicable
 
 | Area | Status | How |
 |---|---|---|
-| 14.2 Dependencies | ✅ | Exact versions, `npm ci --ignore-scripts`, five runtime dependencies. **New in M9:** `npm audit` for runtime dependencies in CI, Dependabot for npm, the base image and the CI actions. htmx is self-hosted with SRI. |
+| 14.2 Dependencies | ✅ | Exact versions, `npm ci --ignore-scripts`, six runtime dependencies (`uqr` for QR codes since M9b, no dependencies of its own). **New in M9:** `npm audit` for runtime dependencies in CI, Dependabot for npm, the base image and the CI actions. htmx is self-hosted with SRI. |
 | 14.3 No debug output | ✅ | No stack traces or framework banners in answers. |
 | 14.4 Security headers | ✅ | Strict CSP without `unsafe-inline`/`unsafe-eval`, `frame-ancestors 'none'`, `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, `Permissions-Policy` (`src/web/app.ts`). The end-to-end test fails on any CSP violation. |
 | 14.1 Container | ✅ | Runs as `node` (not root), read-only root file system, only `/data` writable; **new in M9:** all Linux capabilities dropped and `no-new-privileges` in `deploy/srv5/compose.yaml`. |
@@ -94,8 +95,7 @@ Status: ✅ met · ⚠️ partly met or accepted deviation · ➖ not applicable
 
 | Gap | Decision |
 |---|---|
-| Second factor (2.8) | TOTP with recovery codes, optional per user, before 1.0 (M9b), as decided in the implementation plan (decision 5). |
-| Breached-password check (2.1.7) | Not implemented for 1.0: a handful of administrator accounts, server-side throttling, and a second factor in M9b. An offline check against a top list can be added later without changing the data model. |
+| Breached-password check (2.1.7) | Not implemented for 1.0: a handful of administrator accounts, server-side throttling, and the optional second factor. An offline check against a top list can be added later without changing the data model. |
 | Update API over plain GET with Basic Auth (13.1) | Required by the DynDNS2 protocol and existing clients. Mitigated by HTTPS only, query credentials off by default, rate limits and the verification gate. |
 | Single instance, in-memory rate limits | Limits are per process and reset on restart. Fine for one container; a second instance would need shared limits. |
 

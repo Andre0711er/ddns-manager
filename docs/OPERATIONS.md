@@ -137,7 +137,8 @@ Addresses reported after the backup are lost; the next update of each client res
 | Secret | How | Effect |
 |---|---|---|
 | Hetzner API token | Create a new token in the Hetzner console, write it to `secrets/hetzner_token`, `docker compose up -d --force-recreate ddns-manager`, check the logs, delete the old token | None; pending syncs are retried |
-| App secret (`DDNS_APP_SECRET`) | Write a new value to `secrets/app_secret` and recreate the container, then use "New secret" on every webhook and update the receivers | Stored webhook secrets cannot be decrypted with the new value; deliveries fail until each webhook has a new secret |
+| App secret (`DDNS_APP_SECRET`) | Write a new value to `secrets/app_secret` and recreate the container, then use "New secret" on every webhook and update the receivers. Users with two-factor sign-in need a reset (`user:reset-2fa <name>` or "Reset two-factor sign-in" on the user's page) and set it up again | Stored webhook and TOTP secrets cannot be decrypted with the new value, and recovery codes no longer match: deliveries fail until each webhook has a new secret, and sign-ins with two-factor sign-in fail until it is reset |
+| Lost authenticator app | Sign in with a recovery code, then turn two-factor sign-in off and on again on the profile page. Without recovery codes, an administrator resets it; an administrator locked out themselves runs `user:reset-2fa <name>` | The user sets it up again |
 | Update secret of a host | Admin UI: host → "New update secret" | The client must be updated at once |
 | Admin password | Profile → "Change password"; forgotten: `user:reset-password <name>` | Ends the user's other sessions |
 

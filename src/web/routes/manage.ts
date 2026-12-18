@@ -3,6 +3,7 @@ import { type Context, Hono } from "hono";
 import { requireAdmin } from "../../application/actor.js";
 import type { AuthService } from "../../application/auth-service.js";
 import { DuplicateError, ValidationError } from "../../application/errors.js";
+import type { TotpSetup, TwoFactorService } from "../../application/two-factor-service.js";
 import type { UserService } from "../../application/user-service.js";
 import {
   ALL_EVENTS,
@@ -19,9 +20,11 @@ import {
   auditBody,
   eventField,
   profileBody,
+  recoveryCodesBody,
   type SettingsGroup,
   settingsBody,
   temporaryPasswordBody,
+  twoFactorSetupBody,
   userFormBody,
   userListBody,
   webhookDetailBody,
@@ -35,6 +38,7 @@ export interface ManageRouteOptions {
   readonly auth: AuthService;
   readonly users: UserService;
   readonly webhooks: WebhookService;
+  readonly twoFactor: TwoFactorService;
   /** The configuration in effect, without secrets. */
   readonly settings: readonly SettingsGroup[];
 }
@@ -90,6 +94,7 @@ export function createManageRoutes({
   auth,
   users,
   webhooks,
+  twoFactor,
   settings,
 }: ManageRouteOptions): Hono<WebEnv> {
   const app = new Hono<WebEnv>();
@@ -451,6 +456,7 @@ export function createManageRoutes({
           sessions: auth.sessionsOf(signedIn),
           currentIdHash: signedIn.session.idHash,
           csrfToken: signedIn.session.csrfToken,
+          twoFactor: twoFactor.status(signedIn.user),
         }),
       );
     }),
@@ -466,6 +472,122 @@ export function createManageRoutes({
         c,
         "/account",
         ended ? "The session was ended." : "The session had ended already.",
+      );
+    }),
+  );
+
+  // --- two-factor sign-in ---------------------------------------------------------
+
+  /** Runs `fn`; a ValidationError becomes the result, anything else is passed on. */
+  const attempt = async <T>(
+    fn: () => T | Promise<T>,
+  ): Promise<{ ok: true; value: T } | { ok: false; error: ValidationError }> => {
+    try {
+      return { ok: true, value: await fn() };
+    } catch (error) {
+      if (!(error instanceof ValidationError)) throw error;
+      return { ok: false, error };
+    }
+  };
+
+  const setupPage = (c: Context<WebEnv>, setup: TotpSetup, form: FormState, status?: 422) =>
+    page(
+      c,
+      "account",
+      "Set up two-factor sign-in",
+      twoFactorSetupBody({ setup, csrfToken: csrf(c), form }),
+      status,
+    );
+
+  app.post(
+    "/account/2fa/setup",
+    ...ui.mutate,
+    guarded(async (c) => {
+      const result = await attempt(() => twoFactor.beginSetup(ui.auth(c)));
+      return result.ok
+        ? setupPage(c, result.value, { values: {}, errors: {} })
+        : ui.redirect(c, "/account", `Two-factor sign-in was not set up: ${result.error.message}.`);
+    }),
+  );
+
+  app.post(
+    "/account/2fa/confirm",
+    ...ui.mutate,
+    guarded(async (c) => {
+      const signedIn = ui.auth(c);
+      const values = await formValues(c);
+      const result = await attempt(() =>
+        twoFactor.confirmSetup(
+          signedIn,
+          text(values, "password"),
+          text(values, "code"),
+          c.get("clientIp"),
+        ),
+      );
+      if (result.ok) {
+        return page(c, "account", "Recovery codes", recoveryCodesBody({ codes: result.value }));
+      }
+      const setup = twoFactor.pendingSetup(signedIn.user);
+      return setup === null
+        ? ui.redirect(
+            c,
+            "/account",
+            `Two-factor sign-in was not turned on: ${result.error.message}.`,
+          )
+        : setupPage(c, setup, failedForm(values, result.error), 422);
+    }),
+  );
+
+  app.post(
+    "/account/2fa/recovery-codes",
+    ...ui.mutate,
+    guarded(async (c) => {
+      const values = await formValues(c);
+      const result = await attempt(() =>
+        twoFactor.regenerateRecoveryCodes(ui.auth(c), text(values, "password"), c.get("clientIp")),
+      );
+      return result.ok
+        ? page(c, "account", "Recovery codes", recoveryCodesBody({ codes: result.value }))
+        : ui.redirect(
+            c,
+            "/account",
+            `No new recovery codes were created: ${result.error.message}.`,
+          );
+    }),
+  );
+
+  app.post(
+    "/account/2fa/disable",
+    ...ui.mutate,
+    guarded(async (c) => {
+      const values = await formValues(c);
+      const result = await attempt(() =>
+        twoFactor.disable(ui.auth(c), text(values, "password"), c.get("clientIp")),
+      );
+      return ui.redirect(
+        c,
+        "/account",
+        result.ok
+          ? "Two-factor sign-in was turned off."
+          : `Two-factor sign-in is still on: ${result.error.message}.`,
+      );
+    }),
+  );
+
+  app.post(
+    "/users/:id/2fa/reset",
+    ...ui.mutate,
+    guarded(async (c) => {
+      const actor = ui.actor(c);
+      const id = idParam(c);
+      const result = await attempt(() => twoFactor.reset(actor, id));
+      const user = users.get(actor, id);
+      return ui.redirect(
+        c,
+        `/users/${user.id}`,
+        result.ok
+          ? `Two-factor sign-in of ${user.username} was turned off.`
+          : `Nothing was reset: ${result.error.message}.`,
       );
     }),
   );

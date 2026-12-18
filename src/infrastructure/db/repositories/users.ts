@@ -3,7 +3,16 @@ import type { Clock, NewUser, UserChanges, UserRepository } from "../../../appli
 import type { User } from "../../../domain/entities.js";
 import type { Role } from "../../../domain/users.js";
 import type { Database, SqlRow } from "../database.js";
-import { bool, flag, integer, isoNow, nullableText, text, translateConstraints } from "./rows.js";
+import {
+  bool,
+  flag,
+  integer,
+  isoNow,
+  nullableInteger,
+  nullableText,
+  text,
+  translateConstraints,
+} from "./rows.js";
 
 function toUser(row: SqlRow): User {
   return {
@@ -15,6 +24,9 @@ function toUser(row: SqlRow): User {
     mustChangePassword: bool(row, "must_change_password"),
     disabledAt: nullableText(row, "disabled_at"),
     lastLoginAt: nullableText(row, "last_login_at"),
+    totpSecretEnc: nullableText(row, "totp_secret_enc"),
+    totpEnabledAt: nullableText(row, "totp_enabled_at"),
+    totpLastStep: nullableInteger(row, "totp_last_step"),
     createdAt: text(row, "created_at"),
     updatedAt: text(row, "updated_at"),
   };
@@ -86,7 +98,8 @@ export class SqliteUserRepository implements UserRepository {
       this.db.run(
         `UPDATE users SET email = :email, password_hash = :passwordHash, role = :role,
            must_change_password = :mustChange, disabled_at = :disabledAt,
-           last_login_at = :lastLoginAt, updated_at = :now
+           last_login_at = :lastLoginAt, totp_secret_enc = :totpSecretEnc,
+           totp_enabled_at = :totpEnabledAt, totp_last_step = :totpLastStep, updated_at = :now
          WHERE id = :id`,
         {
           id,
@@ -96,6 +109,12 @@ export class SqliteUserRepository implements UserRepository {
           mustChange: flag(changes.mustChangePassword ?? current.mustChangePassword),
           disabledAt: changes.disabledAt === undefined ? current.disabledAt : changes.disabledAt,
           lastLoginAt: changes.lastLoginAt ?? current.lastLoginAt,
+          totpSecretEnc:
+            changes.totpSecretEnc === undefined ? current.totpSecretEnc : changes.totpSecretEnc,
+          totpEnabledAt:
+            changes.totpEnabledAt === undefined ? current.totpEnabledAt : changes.totpEnabledAt,
+          totpLastStep:
+            changes.totpLastStep === undefined ? current.totpLastStep : changes.totpLastStep,
           now: isoNow(this.clock),
         },
       ),

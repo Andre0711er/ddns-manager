@@ -5,6 +5,7 @@ import type {
   DomainRepository,
   HostRepository,
   OutboxRepository,
+  RecoveryCodeRepository,
   SessionRepository,
   SettingsRepository,
   SyncStateRepository,
@@ -21,6 +22,7 @@ import { SqliteCnameRepository } from "./cnames.js";
 import { SqliteDomainRepository } from "./domains.js";
 import { SqliteHostRepository } from "./hosts.js";
 import { SqliteOutboxRepository } from "./outbox.js";
+import { SqliteRecoveryCodeRepository } from "./recovery-codes.js";
 import { SqliteSessionRepository } from "./sessions.js";
 import { SqliteSettingsRepository } from "./settings.js";
 import { SqliteSyncStateRepository } from "./sync-state.js";
@@ -45,6 +47,7 @@ export interface Repositories extends TransactionRunner {
   readonly webhookQueue: WebhookQueueRepository;
   readonly users: UserRepository;
   readonly sessions: SessionRepository;
+  readonly recoveryCodes: RecoveryCodeRepository;
   readonly auditLog: AuditLogRepository;
 }
 
@@ -72,6 +75,7 @@ export function createRepositories(
     webhookQueue: new SqliteWebhookQueueRepository(db, clock),
     users: new SqliteUserRepository(db, clock),
     sessions: new SqliteSessionRepository(db, clock),
+    recoveryCodes: new SqliteRecoveryCodeRepository(db, clock),
     auditLog: new SqliteAuditLogRepository(db, clock),
   };
 }

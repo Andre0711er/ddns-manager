@@ -115,39 +115,51 @@ describe("resolveFileVariables", () => {
   const read = (content: string) => () => content;
 
   it("strips exactly one trailing newline (LF or CRLF)", () => {
-    expect(resolveFileVariables({ A_FILE: "/a" }, read("value\n\n"))["A"]).toBe("value\n");
-    expect(resolveFileVariables({ A_FILE: "/a" }, read("value\r\n"))["A"]).toBe("value");
-    expect(resolveFileVariables({ A_FILE: "/a" }, read("value"))["A"]).toBe("value");
+    expect(resolveFileVariables({ DDNS_A_FILE: "/a" }, read("value\n\n"))["DDNS_A"]).toBe(
+      "value\n",
+    );
+    expect(resolveFileVariables({ DDNS_A_FILE: "/a" }, read("value\r\n"))["DDNS_A"]).toBe("value");
+    expect(resolveFileVariables({ DDNS_A_FILE: "/a" }, read("value"))["DDNS_A"]).toBe("value");
   });
 
   it("removes the _FILE key and keeps all other keys", () => {
-    expect(resolveFileVariables({ A_FILE: "/a", B: "b" }, read("a"))).toEqual({ A: "a", B: "b" });
+    expect(resolveFileVariables({ DDNS_A_FILE: "/a", B: "b" }, read("a"))).toEqual({
+      DDNS_A: "a",
+      B: "b",
+    });
   });
 
   it("rejects setting both NAME and NAME_FILE", () => {
     expect(
-      configError(() => resolveFileVariables({ A: "x", A_FILE: "/a" }, read("y"))).issues,
-    ).toEqual(["A: set either A or A_FILE, not both"]);
+      configError(() => resolveFileVariables({ DDNS_A: "x", DDNS_A_FILE: "/a" }, read("y"))).issues,
+    ).toEqual(["DDNS_A: set either DDNS_A or DDNS_A_FILE, not both"]);
   });
 
   it("reports unreadable files, including non-Error failures", () => {
     const error = configError(() =>
-      resolveFileVariables({ A_FILE: "/a", B_FILE: "/b" }, (path) => {
+      resolveFileVariables({ DDNS_A_FILE: "/a", DDNS_B_FILE: "/b" }, (path) => {
         if (path === "/a") throw new Error("permission denied");
         throw "boom";
       }),
     );
 
     expect(error.issues).toEqual([
-      'A_FILE: cannot read "/a" (permission denied)',
-      'B_FILE: cannot read "/b" (boom)',
+      'DDNS_A_FILE: cannot read "/a" (permission denied)',
+      'DDNS_B_FILE: cannot read "/b" (boom)',
     ]);
   });
 
-  it("ignores a bare _FILE key and undefined values", () => {
-    expect(resolveFileVariables({ _FILE: "/x", A_FILE: undefined }, noFiles)).toEqual({
-      _FILE: "/x",
-      A_FILE: undefined,
+  it("ignores a bare DDNS__FILE key and undefined values", () => {
+    expect(resolveFileVariables({ DDNS__FILE: "/x", DDNS_A_FILE: undefined }, noFiles)).toEqual({
+      DDNS__FILE: "/x",
+      DDNS_A_FILE: undefined,
     });
+  });
+
+  it("leaves foreign *_FILE variables alone, even if their file does not exist", () => {
+    const env = { SSL_CERT_FILE: "/missing/ca.pem", AWS_CONFIG_FILE: "/missing", DDNS_FILE: "/x" };
+
+    expect(resolveFileVariables(env, noFiles)).toEqual(env);
+    expect(loadConfig(env, noFiles).port).toBe(8080);
   });
 });

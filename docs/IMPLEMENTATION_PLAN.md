@@ -51,14 +51,20 @@ M3 and M6 are independent of each other and can run in parallel.
 - [x] GitHub Actions: lint → typecheck → tests + coverage → build → Docker build + smoke test; coverage report as artifact; image push to GHCR on `v*` tags
 - [x] Renovate, `README.md`, `CONTRIBUTING.md`
 
-### M1 – Domain core (`src/domain`)
+### M1 – Domain core (`src/domain`) ✅
 
-- [ ] `ip.ts`: parse and normalize (RFC 5952), detect family, unwrap IPv4-mapped, classify (private, CGNAT, loopback, link-local, ULA, documentation, multicast)
-- [ ] `hostname.ts`: label/FQDN rules (RFC 1123, 63/253 characters), IDN → punycode, wildcard rules
-- [ ] `dyndns.ts`: parse parameters (`hostname`, `myip` incl. lists, `myipv4`/`ipv4`, `myipv6`/`ipv6`/`ip6`), format responses (`dyndns2` and `legacy` styles)
-- [ ] `records.ts`: desired state per host (A/AAAA/CNAME, TTL, wildcard) and diff against the actual state
-- [ ] `events.ts`: event types, payload schemas (Zod), ULID generation from an injected source
-- [ ] Tests: table-driven + `fast-check`, 100 % coverage
+- [x] `ip.ts`: parse and normalize (RFC 5952), detect family, unwrap IPv4-mapped, classify (private, CGNAT, loopback, link-local, ULA, documentation, multicast, reserved); zone IDs and octets with leading zeros are rejected
+- [x] `hostname.ts`: label/FQDN rules (RFC 1123, 63/253 characters, no all-numeric TLD), IDN → punycode incl. validation of `xn--` labels, zone-relative names (`home.dyndns` in `ma-it.net`, apex `@`), splitting an FQDN into host label + managed domain
+- [x] `dyndns.ts`: parse parameters (`hostname` incl. lists, max. 20; `myip` incl. lists, `myipv4`/`ipv4`, `myipv6`/`ipv6`/`ip6`; empty values ignored; conflicting addresses rejected), caller-address fallback, format responses (`dyndns2` and `legacy` styles)
+- [x] `records.ts`: desired state per host (A/AAAA/CNAME, TTL, wildcard) and diff against the actual state; TTL range 60–86,400 s
+- [x] `events.ts`: event types, payload schemas (Zod), creation and validation of stored events; `ulid.ts`: ULID generation from an injected clock and random source
+- [x] Tests: table-driven + `fast-check`, 100 % coverage. Property tests use Node.js as an oracle (`net.isIP` for parsing, the WHATWG URL serializer for RFC 5952 formatting).
+
+Notes for later milestones:
+
+- The minimum TTL is 60 s because the Hetzner Cloud API rejects lower values (checked against its OpenAPI spec). The Go original allowed 20 s; existing hosts use 60 s.
+- Hetzner's `add_records` requires a given TTL to match the TTL of an existing RRSet. M4 must change the TTL separately (`change_ttl`).
+- `2001::/23` (IETF protocol assignments, incl. Teredo) is classified as reserved and therefore rejected by default; a per-host override allows non-public addresses.
 
 ### M2 – Persistence (`src/infrastructure/db`)
 

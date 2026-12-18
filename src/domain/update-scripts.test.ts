@@ -527,3 +527,137 @@ describe("shell script with wget", () => {
     expect(calls.some((call) => call.startsWith("openssl"))).toBe(false);
   });
 });
+
+// --- running the PowerShell script (where pwsh is installed, e.g. on GitHub's runners) ---
+
+const PWSH = spawnSync("sh", ["-c", "command -v pwsh"], { encoding: "utf8" }).stdout.trim();
+
+/** Stands in for the Windows-only Resolve-DnsName: answers from dns/<Type Name Server>. curl.exe is the curl stub (it logs as "curl"). */
+const HARNESS = String.raw`param([string]$Script)
+function global:Resolve-DnsName {
+  [CmdletBinding()]
+  param([string]$Name, [string]$Type, [string]$Server, [switch]$DnsOnly, [switch]$NoHostsFile, [switch]$QuickTimeout)
+  Add-Content -LiteralPath (Join-Path $env:STUB_DIR 'calls') -Value "Resolve-DnsName $Type $Name $Server"
+  $file = Join-Path $env:STUB_DIR "dns/$Type $Name $Server"
+  if (-not (Test-Path -LiteralPath $file)) { throw 'DNS server failure' }
+  foreach ($answer in Get-Content -LiteralPath $file) {
+    if ($Type -eq 'TXT') { [pscustomobject]@{ Name = $Name; Type = 'TXT'; Strings = @($answer) } }
+    else { [pscustomobject]@{ Name = $Name; Type = $Type; IPAddress = $answer } }
+  }
+}
+& $Script
+exit $LASTEXITCODE
+`;
+
+function runPowerShell(
+  script: string,
+  setup: (answer: (path: string, content: string) => void) => void,
+) {
+  const root = mkdtempSync(join(tmpdir(), "ddns-ps-"));
+  const bin = join(root, "bin");
+  const stubDir = join(root, "stub");
+  mkdirSync(bin);
+  for (const dir of ["dns", "http", "update"]) mkdirSync(join(stubDir, dir), { recursive: true });
+  writeFileSync(join(bin, "curl.exe"), STUBS["curl"] as string);
+  chmodSync(join(bin, "curl.exe"), 0o755);
+  writeFileSync(join(root, "harness.ps1"), HARNESS);
+  writeFileSync(join(root, "update.ps1"), script);
+  setup((path, content) => writeFileSync(join(stubDir, path), content));
+  const result = spawnSync(
+    PWSH,
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-File",
+      join(root, "harness.ps1"),
+      "-Script",
+      join(root, "update.ps1"),
+    ],
+    {
+      env: { PATH: `${bin}:${join(PWSH, "..")}:/usr/bin:/bin`, STUB_DIR: stubDir, HOME: root },
+      encoding: "utf8",
+    },
+  );
+  const logfile = join(root, "home.dyndns.example.com.log");
+  const calls = join(stubDir, "calls");
+  return {
+    status: result.status,
+    output: `${result.stdout}${result.stderr}`,
+    log: existsSync(logfile)
+      ? readFileSync(logfile, "utf8")
+          .replace(/^\uFEFF/, "")
+          .replace(/^\S+ \S+ /gm, "")
+      : "",
+    calls: existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : [],
+  };
+}
+
+describe.skipIf(PWSH === "")("PowerShell script", { timeout: 30_000 }, () => {
+  const script = powerShellScript(INPUT);
+
+  it("does nothing while the published records match", () => {
+    const { status, log, calls, output } = runPowerShell(script, (answer) => {
+      answer("dns/A myip.opendns.com 208.67.222.222", "9.9.9.10\n");
+      answer("dns/AAAA myip.opendns.com 2620:119:35::35", "2001:db8::10\n");
+      answer("dns/A home.dyndns.example.com 1.1.1.1", "9.9.9.10\n");
+      answer("dns/AAAA home.dyndns.example.com 1.1.1.1", "2001:db8::10\n");
+    });
+
+    expect(output).toBe("");
+    expect(status).toBe(0);
+    expect(log).toBe("");
+    expect(updateCalls(calls)).toEqual([]);
+  });
+
+  it("sends the update with curl.exe to the server's public addresses, then locally", () => {
+    const { status, log, calls } = runPowerShell(script, (answer) => {
+      answer("dns/A myip.opendns.com 208.67.222.222", "9.9.9.11\n");
+      answer("dns/TXT o-o.myaddr.l.google.com 2001:4860:4802:32::a", "2001:db8::11\n");
+      answer("dns/A home.dyndns.example.com 8.8.8.8", "9.9.9.10\n");
+      answer("dns/A dyndns.example.com 1.1.1.1", "198.51.100.5\n");
+      answer("dns/AAAA dyndns.example.com 1.1.1.1", "2001:db8::5\n");
+      answer("update/local", "good 9.9.9.11,2001:db8::11\n");
+    });
+
+    expect(status).toBe(0);
+    expect(log).toBe(
+      "Address changed: IPv4 9.9.9.10 -> 9.9.9.11; IPv6 none -> 2001:db8::11\nUpdated: good 9.9.9.11,2001:db8::11\n",
+    );
+    expect(updateCalls(calls)).toEqual(
+      [
+        "[--resolve] [dyndns.example.com:443:198.51.100.5] ",
+        "[--resolve] [dyndns.example.com:443:[2001:db8::5]] ",
+        "",
+      ].map(
+        (pin) =>
+          `curl [-sS] [--max-time] [30] [-A] [ddns-manager-update-script/1 (powershell)] ${pin}[-H] [Authorization: ${AUTHORIZATION}] [https://dyndns.example.com/nic/update?hostname=home.dyndns.example.com&myipv4=9.9.9.11&myipv6=2001:db8::11]`,
+      ),
+    );
+  });
+
+  it("finds the own address with web services and stops at an answer of the server", () => {
+    const { status, log, calls } = runPowerShell(
+      powerShellScript({ ...INPUT, ipv6: false }),
+      (answer) => {
+        answer("dns/A api.ipify.org 1.1.1.1", "104.26.12.205\n");
+        answer("http/api.ipify.org", "9.9.9.12\n");
+        answer("dns/A dyndns.example.com 1.1.1.1", "198.51.100.5\n");
+        answer("update/dyndns.example.com:443:198.51.100.5", "badauth\n");
+      },
+    );
+
+    expect(status).toBe(1);
+    expect(log).toContain("Update failed: badauth");
+    expect(calls).toContain(
+      "curl [-sS] [--max-time] [30] [-A] [ddns-manager-update-script/1 (powershell)] [-4] [--resolve] [api.ipify.org:443:104.26.12.205] [https://api.ipify.org/]",
+    );
+    expect(updateCalls(calls)).toHaveLength(1);
+  });
+
+  it("reports when no own address can be found", () => {
+    const { status, log } = runPowerShell(script, () => undefined);
+
+    expect(status).toBe(1);
+    expect(log).toBe("No public address found; is the network up?\n");
+  });
+});

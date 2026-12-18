@@ -268,7 +268,7 @@ Added after M9c on request, before the `v1.0.0` tag: the update script used so f
 - [x] Update only when an address differs from the published record; log file with rotation; only the address families the host has enabled
 - [x] Encrypted copy of the update secret (`hosts.update_secret_enc`, migration `0006`), written on create, new secret and legacy import
 - [x] "Client configuration" page: shows the scripts again after the user's own password (limited, one check at a time, audited as `host.secret_shown`)
-- [x] Tests: the shell scripts run in a sandbox with stubs for `dig`, `nslookup`, `curl`, `wget` and `openssl`; the end-to-end test shows the page again and downloads a script
+- [x] Tests: the shell scripts run in a sandbox with stubs for `dig`, `nslookup`, `curl`, `wget` and `openssl`; the PowerShell script runs with `pwsh` (preinstalled on GitHub's runners, skipped where it is missing) with stubs for `Resolve-DnsName` and `curl.exe`; the end-to-end test shows the page again and downloads a script
 
 Notes (M10):
 

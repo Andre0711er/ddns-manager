@@ -522,6 +522,8 @@ function Invoke-Get([string]$Url, [string]$UrlHost, [int]$Port, [string]$Address
     $response = Invoke-WebRequest -Uri $Url -Headers $headers -UseBasicParsing -TimeoutSec ($TimeoutSeconds * 3)
     return ([string]$response.Content).Trim()
   } catch {
+    # The body of an error answer (e.g. badauth with 401) is in ErrorDetails.
+    if ($_.ErrorDetails -and $_.ErrorDetails.Message) { return ([string]$_.ErrorDetails.Message).Trim() }
     return 'error: ' + $_.Exception.Message
   }
 }

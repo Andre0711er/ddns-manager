@@ -27,6 +27,7 @@ This runs exactly what CI runs: Biome, the TypeScript compiler and Vitest with c
 - TypeScript in strict mode, ESM with explicit `.js` import extensions.
 - The domain core (`src/domain`) has no I/O. Services depend on interfaces (ports), and the infrastructure implements them (see the [concept](docs/CONCEPT.md#33-layers-and-directory-layout)).
 - Formatting and linting are handled by Biome: `npm run format`.
+- Database changes go into a new migration in `src/infrastructure/db/migrations/` (next consecutive id, registered in `index.ts`). Never edit a migration that has been released: the checksum check refuses to start.
 
 ## Dependencies
 

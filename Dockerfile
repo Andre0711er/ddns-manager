@@ -32,7 +32,8 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 
 # Application files stay owned by root; the app runs unprivileged and only writes to /data.
-RUN mkdir -p /data && chown node:node /data
+# The default paths (data/ddns-manager.db, data/backups) resolve to /data via the symlink.
+RUN mkdir -p /data && chown node:node /data && ln -s /data /app/data
 VOLUME ["/data"]
 USER node
 

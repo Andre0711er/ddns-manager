@@ -106,7 +106,7 @@ flowchart LR
 | HTTP | **Hono 5** + `@hono/node-server` 2 | Small, TypeScript-first, JSX for server-side HTML; `app.request()` enables HTTP tests without a network |
 | Views | **Hono JSX** (server-side) | Components instead of string templates, automatic escaping (XSS protection) |
 | Frontend | **htmx 4.0.x**, self-hosted and pinned (currently 4.0.2) | Interactivity without an SPA framework; no jQuery/Bootstrap |
-| Database | **SQLite** (WAL) via `better-sqlite3` + **Drizzle ORM**/Drizzle Kit | Fits the data volume, no extra database server, versioned migrations |
+| Database | **SQLite** (WAL) via the built-in **`node:sqlite`**, plain SQL, own migration runner | Fits the data volume, no extra database server, no native add-on (works with `npm ci --ignore-scripts` and on Alpine), versioned migrations with checksums |
 | Validation | **Zod 4** | One schema for env, forms and API parameters |
 | Password hashing | **Argon2id** (`@node-rs/argon2`, prebuilt) | Current standard (OWASP), no node-gyp |
 | Logging | **pino** (JSON to stdout) | Structured, with redaction for secrets |
@@ -137,7 +137,7 @@ ddns-manager/
 │  │  ├─ webhook-service.ts
 │  │  └─ sync-service.ts
 │  ├─ infrastructure/
-│  │  ├─ db/               # Drizzle schema, repositories
+│  │  ├─ db/               # database wrapper, migrations, repositories, maintenance
 │  │  ├─ dns/              # hetzner-cloud.ts, dry-run.ts, (rfc2136.ts)
 │  │  ├─ webhooks/         # signing (Standard Webhooks), HTTP sender
 │  │  └─ crypto/           # Argon2id, token generator, AES-256-GCM
@@ -151,7 +151,6 @@ ddns-manager/
 │  ├─ config.ts            # Zod schema for environment variables
 │  └─ main.ts              # composition root
 ├─ public/                 # CSS, icons, htmx (pinned), app.js
-├─ drizzle/                # generated SQL migrations
 ├─ test/                   # fixtures, helpers, E2E (Playwright)
 ├─ docs/
 ├─ Dockerfile
@@ -376,8 +375,8 @@ erDiagram
 | `hosts` | `id`, `domain_id`, `hostname` (unique per domain), `ipv4`, `ipv4_updated_at`, `ipv6`, `ipv6_updated_at`, `ipv4_enabled`, `ipv6_enabled`, `allow_private_ips`, `ttl`, `update_username` (unique), `update_secret_hash`, `owner_user_id`, `description`, `enabled` |
 | `cnames` | `id`, `domain_id`, `hostname`, `target_host_id`, `ttl` |
 | `update_log` | `id`, `host_id`, `at`, `result` (`good`/`nochg`/`badauth`/…), `message`, `sent_ipv4`, `sent_ipv6`, `caller_ip`, `user_agent` |
-| `sync_state` | `host_id`, `provider`, `record_type`, `desired_value`, `synced_value`, `status`, `last_error`, `synced_at` |
-| `outbox_events` | `id` (ULID), `type`, `payload` (JSON), `created_at`, `processed_at`, `attempts`, `next_attempt_at`, `last_error` |
+| `sync_state` | key `provider` + `record_name` + `record_type` (covers wildcard and CNAME records), `desired_value`, `synced_value`, `status`, `last_error`, `synced_at` |
+| `outbox_events` | `seq` (processing order), `id` (ULID), `type`, `payload` (JSON), `created_at`, `processed_at`, `attempts`, `next_attempt_at`, `last_error` |
 | `webhooks` | `id`, `name`, `url`, `secret_enc`, `event_types` (JSON), `active` |
 | `webhook_deliveries` | `id`, `webhook_id`, `event_id`, `attempt`, `status`, `http_status`, `duration_ms`, `response_excerpt`, `at` |
 | `audit_log` | `id`, `user_id`, `action`, `entity`, `entity_id`, `diff` (JSON), `at`, `ip` |
@@ -392,13 +391,15 @@ Domains, webhooks and users are managed in the UI (database). Environment variab
 | Variable | Example | Purpose |
 |---|---|---|
 | `DDNS_BASE_URL` | `https://dyndns.ma-it.net` | Links, config snippets, cookie scope |
-| `DDNS_DATABASE_PATH` | `/data/ddns-manager.db` | SQLite file |
+| `DDNS_DATABASE_PATH` | `data/ddns-manager.db` | SQLite file (in the image: `/data/ddns-manager.db`) |
 | `DDNS_APP_SECRET_FILE` | `/run/secrets/app_secret` | Key for AES-GCM (webhook/TOTP secrets) |
 | `DDNS_HETZNER_API_TOKEN_FILE` | `/run/secrets/hetzner_token` | Hetzner Cloud API token |
 | `DDNS_PROVIDER_MODE` | `live` \| `dry-run` | Shadow operation during migration |
 | `DDNS_TRUSTED_PROXIES` | `172.16.0.0/12` | `X-Forwarded-For` is only honored from these peers |
 | `DDNS_RECONCILE_INTERVAL` | `1h` | Drift check |
 | `DDNS_LOG_RETENTION_DAYS` | `90` | Replaces `DDNS_CLEAR_LOG_INTERVAL` |
+| `DDNS_BACKUP_DIR` | `data/backups` | Target of the daily backups |
+| `DDNS_BACKUP_KEEP` | `7` | Number of backups to keep; `0` disables backups |
 | `DDNS_UPDATE_RESPONSE_STYLE` | `dyndns2` \| `legacy` | Response format of the update API |
 | `DDNS_SESSION_IDLE_TIMEOUT` | `30m` | Session timeout |
 | `DDNS_LOG_LEVEL` | `info` | pino log level |

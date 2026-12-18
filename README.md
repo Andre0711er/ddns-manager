@@ -9,7 +9,7 @@ It replaces a [docker-ddns-server](https://github.com/benjaminbear/docker-ddns-s
 - Event-driven sync to Hetzner Cloud DNS, plus signed webhooks on every change
 - Fully unit-tested, with coverage gates enforced in CI
 
-> **Status:** milestones M0 (foundation) and M1 (domain core) are done.
+> **Status:** milestones M0 (foundation), M1 (domain core) and M2 (persistence) are done.
 > The DynDNS features follow in the next milestones, see the [implementation plan](docs/IMPLEMENTATION_PLAN.md).
 
 ## Quick start
@@ -41,6 +41,12 @@ All settings are environment variables. Each one can also be read from a file (D
 | `DDNS_HOST` | – | Listen address; unset means all interfaces (IPv4 and IPv6 where available) |
 | `DDNS_BASE_URL` | `http://localhost:8080` | Public URL of the service |
 | `DDNS_LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
+| `DDNS_DATABASE_PATH` | `data/ddns-manager.db` | SQLite database; created and migrated on startup |
+| `DDNS_LOG_RETENTION_DAYS` | `90` | Days to keep the update log and processed events |
+| `DDNS_BACKUP_DIR` | `data/backups` | Directory for the daily backups |
+| `DDNS_BACKUP_KEEP` | `7` | Number of backups to keep; `0` disables backups |
+
+In the Docker image, `data/` points to the `/data` volume.
 
 Further variables are added with the milestones that need them; the full list is in the [concept](docs/CONCEPT.md#311-configuration).
 

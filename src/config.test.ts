@@ -26,6 +26,10 @@ describe("loadConfig", () => {
       host: undefined,
       baseUrl: new URL("http://localhost:8080"),
       logLevel: "info",
+      databasePath: "data/ddns-manager.db",
+      logRetentionDays: 90,
+      backupDir: "data/backups",
+      backupKeep: 7,
     });
   });
 
@@ -36,9 +40,18 @@ describe("loadConfig", () => {
         DDNS_HOST: "127.0.0.1",
         DDNS_BASE_URL: "https://dyndns.example.com",
         DDNS_LOG_LEVEL: "debug",
+        DDNS_DATABASE_PATH: "/data/db.sqlite",
+        DDNS_LOG_RETENTION_DAYS: "30",
+        DDNS_BACKUP_DIR: "/data/backups",
+        DDNS_BACKUP_KEEP: "0",
       },
       noFiles,
     );
+
+    expect(config.databasePath).toBe("/data/db.sqlite");
+    expect(config.logRetentionDays).toBe(30);
+    expect(config.backupDir).toBe("/data/backups");
+    expect(config.backupKeep).toBe(0);
 
     expect(config.port).toBe(9000);
     expect(config.host).toBe("127.0.0.1");
@@ -72,6 +85,16 @@ describe("loadConfig", () => {
   it("rejects an unknown log level", () => {
     expect(configError(() => loadConfig({ DDNS_LOG_LEVEL: "verbose" }, noFiles)).issues).toEqual([
       expect.stringMatching(/^DDNS_LOG_LEVEL: /),
+    ]);
+  });
+
+  it.each([
+    ["DDNS_LOG_RETENTION_DAYS", "0"],
+    ["DDNS_BACKUP_KEEP", "-1"],
+    ["DDNS_DATABASE_PATH", ""],
+  ])("rejects %s=%j", (name, value) => {
+    expect(configError(() => loadConfig({ [name]: value }, noFiles)).issues).toEqual([
+      expect.stringMatching(new RegExp(`^${name}: `)),
     ]);
   });
 

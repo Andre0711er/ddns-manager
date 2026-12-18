@@ -9,7 +9,51 @@ It replaces a [docker-ddns-server](https://github.com/benjaminbear/docker-ddns-s
 - Event-driven sync to Hetzner Cloud DNS, plus signed webhooks on every change
 - Fully unit-tested, with coverage gates enforced in CI
 
-> **Status:** concept phase. Nothing is implemented yet.
+> **Status:** milestone M0 (foundation) is done: project skeleton, CI and Docker image.
+> The DynDNS features follow in the next milestones, see the [implementation plan](docs/IMPLEMENTATION_PLAN.md).
+
+## Quick start
+
+Requirements: Node.js 24 or newer (the Docker image uses Node.js 26).
+
+```bash
+npm ci
+npm run dev
+```
+
+The server listens on port 8080; `GET /healthz` answers `{"status":"ok"}`.
+
+With Docker:
+
+```bash
+docker build -t ddns-manager .
+docker run --rm -p 8080:8080 ddns-manager
+```
+
+## Configuration
+
+All settings are environment variables. Each one can also be read from a file (Docker secrets) by appending `_FILE`, e.g. `DDNS_PORT_FILE=/run/secrets/port`.
+
+| Variable | Default | Description |
+|---|---|---|
+| `DDNS_PORT` | `8080` | HTTP port |
+| `DDNS_HOST` | – | Listen address; unset means all interfaces (IPv4 and IPv6 where available) |
+| `DDNS_BASE_URL` | `http://localhost:8080` | Public URL of the service |
+| `DDNS_LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
+
+Further variables are added with the milestones that need them; the full list is in the [concept](docs/CONCEPT.md#311-configuration).
+
+## Development
+
+| Command | Purpose |
+|---|---|
+| `npm run dev` | Start with auto-reload |
+| `npm run check` | Lint, typecheck and tests with coverage (same as CI) |
+| `npm run test:watch` | Tests in watch mode |
+| `npm run format` | Format and apply safe lint fixes |
+| `npm run build` | Compile to `dist/` |
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for conventions.
 
 ## Documentation
 

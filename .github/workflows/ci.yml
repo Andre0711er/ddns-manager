@@ -26,6 +26,8 @@ jobs:
           cache: npm
 
       - run: npm ci --ignore-scripts
+      # Known vulnerabilities in what ships in the image (ASVS 14.2.1).
+      - run: npm audit --omit=dev --audit-level=high
       - run: npm run lint
       - run: npm run htmx:check
       - run: npm run typecheck
@@ -38,6 +40,33 @@ jobs:
         with:
           name: coverage
           path: coverage/
+          retention-days: 14
+
+  e2e:
+    name: End-to-end and accessibility
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
           retention-days: 14
 
   docker:

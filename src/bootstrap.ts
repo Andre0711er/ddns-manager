@@ -13,6 +13,7 @@ import {
 } from "./application/ports.js";
 import { type UpdateLimits, UpdateService } from "./application/update-service.js";
 import { UserService } from "./application/user-service.js";
+import { VerificationGate } from "./application/verification-gate.js";
 import { WebhookService } from "./application/webhook-service.js";
 import { type Environment, loadConfig, type ReadFile } from "./config.js";
 import type { DnsProviderName } from "./domain/entities.js";
@@ -202,9 +203,12 @@ export async function bootstrap({
       );
     }
 
+    // One gate for the web login and the update API: both run Argon2id on the same thread pool.
+    const verificationGate = new VerificationGate();
     const auth = new AuthService({
       repositories,
       passwordHasher,
+      verificationGate,
       tokens: tokenService,
       clock,
       logger: log,
@@ -236,6 +240,7 @@ export async function bootstrap({
     const updateService = new UpdateService({
       repositories,
       passwordHasher,
+      verificationGate,
       clock,
       newId,
       style: config.updateResponseStyle,

@@ -1,8 +1,8 @@
 import { EventEmitter } from "node:events";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { describe, expect, it, vi } from "vitest";
 import { createTestLogger } from "../test/helpers/logger.js";
-import { registerShutdown, SHUTDOWN_SIGNALS, startServer } from "./server.js";
+import { HTTP_LIMITS, registerShutdown, SHUTDOWN_SIGNALS, startServer } from "./server.js";
 import { createApp } from "./web/app.js";
 
 describe("startServer", () => {
@@ -22,6 +22,55 @@ describe("startServer", () => {
       expect(entries).toContainEqual(
         expect.objectContaining({ msg: "http server listening", port: server.address.port }),
       );
+    } finally {
+      await server.close();
+    }
+  });
+
+  /** Sends raw bytes and resolves with everything the server answers until it closes. */
+  const raw = (port: number, data: string) =>
+    new Promise<string>((resolve, reject) => {
+      const socket = connect(port, "127.0.0.1", () => socket.write(data));
+      let answer = "";
+      socket.on("data", (chunk) => {
+        answer += chunk.toString();
+      });
+      socket.on("close", () => resolve(answer));
+      socket.on("error", reject);
+      socket.setTimeout(5000, () => socket.destroy(new Error("no answer")));
+    });
+
+  it("refuses oversized request headers", async () => {
+    const { logger } = createTestLogger();
+    const server = await startServer({
+      app: createApp({ logger }),
+      port: 0,
+      host: "127.0.0.1",
+      logger,
+    });
+    try {
+      const answer = await raw(
+        server.address.port,
+        `GET /update?hostname=${"a".repeat(HTTP_LIMITS.maxHeaderSize)} HTTP/1.1\r\nHost: x\r\n\r\n`,
+      );
+      expect(answer).toMatch(/^HTTP\/1\.1 431 /);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("cuts off clients that send their headers too slowly", async () => {
+    const { logger } = createTestLogger();
+    const server = await startServer({
+      app: createApp({ logger }),
+      port: 0,
+      host: "127.0.0.1",
+      logger,
+      limits: { headersTimeout: 200, requestTimeout: 300, connectionsCheckingInterval: 50 },
+    });
+    try {
+      const answer = await raw(server.address.port, "GET /healthz HTTP/1.1\r\nHost: x\r\n");
+      expect(answer).toMatch(/^HTTP\/1\.1 408 /);
     } finally {
       await server.close();
     }

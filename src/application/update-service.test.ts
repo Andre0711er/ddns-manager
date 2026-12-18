@@ -370,9 +370,10 @@ describe("UpdateService – concurrency", () => {
   it("compares against the stored host, so overlapping requests do not both report a change", async () => {
     const { update, events, log } = await setup();
 
+    // From two addresses: one caller gets only one password check at a time.
     const results = await Promise.all([
       update(`hostname=${FQDN}&myip=1.1.1.1`),
-      update(`hostname=${FQDN}&myip=1.1.1.1`),
+      update(`hostname=${FQDN}&myip=1.1.1.1`, { callerIp: ip("8.8.4.4") }),
     ]);
 
     expect(results.flatMap(texts).sort()).toEqual(["good 1.1.1.1", "nochg 1.1.1.1"]);
@@ -389,7 +390,7 @@ describe("UpdateService – concurrency", () => {
 
     await Promise.all([
       update(`hostname=${FQDN}&myip=1.1.1.1`),
-      update(`hostname=${FQDN}&myip=1.0.0.1`),
+      update(`hostname=${FQDN}&myip=1.0.0.1`, { callerIp: ip("8.8.4.4") }),
     ]);
 
     // whichever finished its password check first wrote first; the second must see that value as old

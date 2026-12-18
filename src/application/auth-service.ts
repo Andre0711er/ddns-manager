@@ -2,6 +2,7 @@
  * Sign-in for the web UI: password login with rate limits, server-side
  * sessions with idle and absolute timeouts, logout and password changes.
  */
+
 import type { Session, User } from "../domain/entities.js";
 import type { IpAddress } from "../domain/ip.js";
 import { passwordProblem } from "../domain/users.js";
@@ -19,6 +20,7 @@ import type {
 } from "./ports.js";
 import { FixedWindowRateLimiter, type RateLimit } from "./rate-limiter.js";
 import { callerKey } from "./update-service.js";
+import { GATE_RETRY_AFTER_MS, VerificationGate } from "./verification-gate.js";
 
 export interface SessionSettings {
   /** A session ends after this long without a request. */
@@ -57,6 +59,8 @@ export interface AuthServiceDependencies {
   readonly logger: ServiceLogger;
   readonly sessions: SessionSettings;
   readonly limits?: Partial<LoginLimits>;
+  /** Shared with the update API in production, so both together stay within the limit. */
+  readonly verificationGate?: VerificationGate;
 }
 
 export interface LoginAttempt {
@@ -101,8 +105,11 @@ export class AuthService {
   /** Per account, the addresses (IPv6: /64) that signed in successfully, newest last. */
   readonly #knownAddresses = new Map<string, string[]>();
 
+  readonly #gate: VerificationGate;
+
   constructor(dependencies: AuthServiceDependencies) {
     this.#deps = dependencies;
+    this.#gate = dependencies.verificationGate ?? new VerificationGate();
     const limits = { ...DEFAULT_LOGIN_LIMITS, ...dependencies.limits };
     this.#addressFailures = new FixedWindowRateLimiter(limits.addressFailures, dependencies.clock);
     this.#accountFailures = new FixedWindowRateLimiter(limits.accountFailures, dependencies.clock);
@@ -142,12 +149,18 @@ export class AuthService {
       return refusal;
     }
 
-    let valid = false;
-    if (user !== null && user.disabledAt === null) {
-      valid = await this.#deps.passwordHasher.verify(user.passwordHash, attempt.password);
-    } else {
+    // Not counted as a failure when refused: no password was checked.
+    const checked = await this.#gate.run(addressKey, async () => {
+      if (user !== null && user.disabledAt === null) {
+        return this.#deps.passwordHasher.verify(user.passwordHash, attempt.password);
+      }
       await this.#deps.passwordHasher.verifyDummy(attempt.password);
+      return false;
+    });
+    if (!checked.ok) {
+      return { ok: false, reason: "rate_limited", retryAfterMs: GATE_RETRY_AFTER_MS };
     }
+    const valid = checked.value;
     if (!valid || user === null) {
       this.#addressFailures.hit(addressKey);
       this.#accountFailures.hit(accountKey);
@@ -246,7 +259,13 @@ export class AuthService {
     if (!this.#accountFailures.check(accountKey).allowed) {
       throw new ValidationError("too many attempts, try again later");
     }
-    if (!(await this.#deps.passwordHasher.verify(auth.user.passwordHash, currentPassword))) {
+    const checked = await this.#gate.run(accountKey, () =>
+      this.#deps.passwordHasher.verify(auth.user.passwordHash, currentPassword),
+    );
+    if (!checked.ok) {
+      throw new ValidationError("too many attempts, try again later");
+    }
+    if (!checked.value) {
       this.#accountFailures.hit(accountKey);
       throw new ValidationError("the current password is wrong");
     }

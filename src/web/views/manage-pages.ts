@@ -43,7 +43,7 @@ ${
 ${
   webhooks.length === 0
     ? emptyState("No webhooks yet.")
-    : html`<div class="table-wrap"><table><thead><tr><th>Name</th><th>Target</th><th>Events</th><th>State</th></tr></thead><tbody>
+    : html`<div class="table-wrap" tabindex="0" role="region" aria-label="Webhooks"><table><thead><tr><th>Name</th><th>Target</th><th>Events</th><th>State</th></tr></thead><tbody>
 ${webhooks.map(
   (
     webhook,
@@ -115,7 +115,7 @@ ${postButton({ action: `/webhooks/${webhook.id}/delete`, csrfToken, label: "Dele
 ${
   deliveries.length === 0
     ? emptyState("Nothing delivered yet.")
-    : html`<div class="table-wrap"><table><thead><tr><th>Time</th><th>Event</th><th>Attempt</th><th>Result</th><th>Duration</th><th>Answer</th><th></th></tr></thead><tbody>
+    : html`<div class="table-wrap" tabindex="0" role="region" aria-label="Deliveries"><table><thead><tr><th>Time</th><th>Event</th><th>Attempt</th><th>Result</th><th>Duration</th><th>Answer</th><th></th></tr></thead><tbody>
 ${deliveries.map(
   (
     delivery,
@@ -152,7 +152,7 @@ export function webhookSecretBody({
 
 export function userListBody({ users }: { readonly users: readonly User[] }): SafeHtml {
   return html`<div class="page-header"><h1>Users</h1><a class="button primary" href="/users/new">New user</a></div>
-<div class="table-wrap"><table><thead><tr><th>User</th><th>Email</th><th>Role</th><th>State</th><th>Last sign-in</th></tr></thead><tbody>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Users"><table><thead><tr><th>User</th><th>Email</th><th>Role</th><th>State</th><th>Last sign-in</th></tr></thead><tbody>
 ${users.map(
   (
     user,
@@ -229,7 +229,7 @@ export function auditBody({
 ${
   entries.length === 0
     ? emptyState("No entries.")
-    : html`<div class="table-wrap"><table><thead><tr><th>Time</th><th>Who</th><th>Action</th><th>Object</th><th>Changes</th><th class="hide-small">Address</th></tr></thead><tbody>
+    : html`<div class="table-wrap" tabindex="0" role="region" aria-label="Audit log"><table><thead><tr><th>Time</th><th>Who</th><th>Action</th><th>Object</th><th>Changes</th><th class="hide-small">Address</th></tr></thead><tbody>
 ${entries.map(
   (entry) => html`<tr><td>${time(entry.at)}</td><td>${
     entry.username === null ? html`<span class="muted">system</span>` : entry.username
@@ -262,7 +262,7 @@ export function profileBody({
 <p><a class="button" href="/account/password">Change password</a></p>
 </div>
 <h2>Sessions</h2>
-<div class="table-wrap"><table><thead><tr><th>Signed in</th><th>Last active</th><th>Address</th><th class="hide-small">Browser</th><th></th></tr></thead><tbody>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Sessions"><table><thead><tr><th>Signed in</th><th>Last active</th><th>Address</th><th class="hide-small">Browser</th><th></th></tr></thead><tbody>
 ${sessions.map((session) => {
   const current = session.idHash === currentIdHash;
   return html`<tr><td>${time(session.createdAt)}</td><td>${time(session.lastSeenAt)}</td><td><code>${session.ip ?? ""}</code></td><td class="hide-small">${session.userAgent ?? ""}</td>
@@ -286,7 +286,9 @@ export function settingsBody({ groups }: { readonly groups: readonly SettingsGro
   return html`<h1>Settings</h1>
 <p class="muted">The service is configured with <code>DDNS_*</code> environment variables (see the README). This page shows the values in effect; secrets are only marked as set or not set.</p>
 ${groups.map(
-  (group) => html`<h2>${group.title}</h2><div class="table-wrap"><table><tbody>
+  (
+    group,
+  ) => html`<h2>${group.title}</h2><div class="table-wrap" tabindex="0" role="region" aria-label="${group.title}"><table><tbody>
 ${group.items.map((item) => html`<tr><th scope="row">${item.label}</th><td><code>${item.value}</code></td></tr>`)}
 </tbody></table></div>`,
 )}`;

@@ -9,7 +9,7 @@ It replaces a [docker-ddns-server](https://github.com/benjaminbear/docker-ddns-s
 - Event-driven sync to Hetzner Cloud DNS, plus signed webhooks on every change
 - Fully unit-tested, with coverage gates enforced in CI
 
-> **Status:** milestones M0–M8 are done (foundation, domain core, persistence, update API, DNS sync to Hetzner, webhooks, users and sign-in, admin UI, import from docker-ddns-server, deployment files and operations guide). Hardening and release 1.0 follow in M9.
+> **Status:** milestones M0–M8 and the hardening part of M9 are done (foundation, domain core, persistence, update API, DNS sync to Hetzner, webhooks, users and sign-in, admin UI, import from docker-ddns-server, deployment, security review, abuse and accessibility tests). TOTP two-factor sign-in and release 1.0 follow.
 > The DynDNS features follow in the next milestones, see the [implementation plan](docs/IMPLEMENTATION_PLAN.md).
 
 ## Quick start
@@ -131,6 +131,7 @@ Further variables are added with the milestones that need them; the full list is
 | `npm run test:watch` | Tests in watch mode |
 | `npm run format` | Format and apply safe lint fixes |
 | `npm run build` | Compile to `dist/` |
+| `npm run test:e2e` | End-to-end smoke test with accessibility checks against `dist/` (after `npm run build`; once: `npx playwright install chromium`) |
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for conventions.
 
@@ -139,6 +140,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for conventions.
 - [Concept](docs/CONCEPT.md) – analysis of the current system, architecture, data model, security, testing strategy
 - [Implementation plan](docs/IMPLEMENTATION_PLAN.md) – milestones, migration and cutover, risks, open decisions
 - [Webhooks](docs/WEBHOOKS.md) – events, delivery, signature verification with an example receiver, SSRF protection
+- [Security](docs/SECURITY.md) – review against OWASP ASVS level 2, gaps and decisions, accessibility
 - [Operations](docs/OPERATIONS.md) – deployment on srv5, shadow operation, cutover, rollback, IPv6 at the proxy, backups, secret rotation
 
 ## License

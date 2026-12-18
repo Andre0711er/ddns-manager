@@ -3,11 +3,31 @@ import { serve } from "@hono/node-server";
 import type { Logger } from "./infrastructure/logging/logger.js";
 import type { App } from "./web/app.js";
 
+/**
+ * Limits of the HTTP server, tighter than Node's defaults (up to 5 minutes per
+ * request): requests here are small, so slow clients (slowloris) are cut off
+ * early. `connectionsCheckingInterval` is how often the timeouts are checked.
+ * Idle keep-alive connections stay open longer than nginx keeps its upstream
+ * connections (60 s), so nginx never reuses one that Node has just closed
+ * (which would answer 502). The header timeout does not apply while idle.
+ */
+export const HTTP_LIMITS = {
+  headersTimeout: 20_000,
+  requestTimeout: 30_000,
+  keepAliveTimeout: 65_000,
+  maxHeaderSize: 16_384,
+  connectionsCheckingInterval: 5_000,
+} as const;
+
+export type HttpLimits = { readonly [K in keyof typeof HTTP_LIMITS]: number };
+
 export interface ServerOptions {
   readonly app: App;
   readonly port: number;
   readonly host: string | undefined;
   readonly logger: Logger;
+  /** Overrides for tests. */
+  readonly limits?: Partial<HttpLimits>;
 }
 
 export interface RunningServer {
@@ -16,12 +36,19 @@ export interface RunningServer {
 }
 
 /** Starts the HTTP server and resolves once it is listening. */
-export function startServer({ app, port, host, logger }: ServerOptions): Promise<RunningServer> {
+export function startServer({
+  app,
+  port,
+  host,
+  logger,
+  limits = {},
+}: ServerOptions): Promise<RunningServer> {
   return new Promise((resolve, reject) => {
     const server = serve({
       fetch: app.fetch,
       port,
       ...(host === undefined ? {} : { hostname: host }),
+      serverOptions: { ...HTTP_LIMITS, ...limits },
     });
 
     server.once("error", reject);

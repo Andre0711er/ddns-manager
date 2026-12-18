@@ -21,7 +21,7 @@
   --accent: #2563c9;
   --accent-text: #ffffff;
   --focus: #f59e0b;
-  --ok: #17803d;
+  --ok: #146c34; /* 5.7:1 on --ok-bg (WCAG AA) */
   --ok-bg: #e3f4e9;
   --warn: #8a5a00;
   --warn-bg: #fdf2d8;

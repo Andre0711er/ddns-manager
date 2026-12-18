@@ -17,6 +17,10 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    # Node.js listens on 8080 and needs no Linux capabilities.
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
     environment:
       DDNS_BASE_URL: https://${DDNS_PUBLIC_HOST:?set DDNS_PUBLIC_HOST in .env}
       DDNS_DATABASE_PATH: /data/ddns-manager.db

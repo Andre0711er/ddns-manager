@@ -106,7 +106,7 @@ ${
   failed.length === 0
     ? ""
     : html`<h2>Sync problems</h2>
-<div class="table-wrap"><table><thead><tr><th>Record</th><th>Type</th><th>Error</th><th>Since</th></tr></thead><tbody>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Sync problems"><table><thead><tr><th>Record</th><th>Type</th><th>Error</th><th>Since</th></tr></thead><tbody>
 ${failed.map((state) => html`<tr><td><code>${state.recordName}</code></td><td>${state.recordType}</td><td>${state.lastError}</td><td>${time(state.updatedAt)}</td></tr>`)}
 </tbody></table></div>`
 }
@@ -132,7 +132,7 @@ export function hostListBody({
 <label for="host-search">Search</label>
 <input id="host-search" type="search" name="q" value="${search}" placeholder="Name, description or update username" hx-get="/hosts" hx-trigger="input changed delay:300ms" hx-target="#host-table" hx-select="#host-table" hx-swap="outerHTML" hx-push-url="true">
 </form>
-<div id="host-table" class="table-wrap">${
+<div id="host-table" class="table-wrap" tabindex="0" role="region" aria-label="Hosts">${
     hosts.length === 0
       ? emptyState(search === "" ? "No hosts yet." : "No host matches the search.")
       : html`<table><thead><tr><th>Host</th><th>Addresses</th><th>Last change</th><th>DNS</th><th class="hide-small">Description</th></tr></thead><tbody>
@@ -177,7 +177,7 @@ ${host.description === "" ? "" : html`<p>${host.description}</p>`}
 ${
   sync.length === 0
     ? emptyState("Nothing synced yet; records are written after the first update.")
-    : html`<div class="table-wrap"><table><thead><tr><th>Record</th><th>Type</th><th>Value</th><th>Status</th><th>Synced</th></tr></thead><tbody>
+    : html`<div class="table-wrap" tabindex="0" role="region" aria-label="DNS records"><table><thead><tr><th>Record</th><th>Type</th><th>Value</th><th>Status</th><th>Synced</th></tr></thead><tbody>
 ${sync.map(
   (
     state,
@@ -276,7 +276,7 @@ ${snippets.map(
     snippet,
   ) => html`<details class="card"${snippet.id === "curl" ? html` open` : ""}><summary>${snippet.title}</summary>
 <p class="muted">${snippet.description}</p>
-<pre id="snippet-${snippet.id}">${snippet.content}</pre>
+<pre id="snippet-${snippet.id}" tabindex="0" aria-label="${snippet.title} configuration">${snippet.content}</pre>
 <button type="button" data-copy="snippet-${snippet.id}">Copy</button></details>`,
 )}
 <p><a class="button primary" href="/hosts/${host.id}">Done</a></p>`;
@@ -305,7 +305,7 @@ export function cnameListBody({
 ${
   cnames.length === 0
     ? emptyState("No CNAMEs yet.")
-    : html`<div class="table-wrap"><table><thead><tr><th>Name</th><th>Points to</th><th>TTL</th>${isAdmin ? html`<th></th>` : ""}</tr></thead><tbody>
+    : html`<div class="table-wrap" tabindex="0" role="region" aria-label="CNAMEs"><table><thead><tr><th>Name</th><th>Points to</th><th>TTL</th>${isAdmin ? html`<th></th>` : ""}</tr></thead><tbody>
 ${cnames.map((cname) => {
   const host = target.get(cname.targetHostId) as Host;
   return html`<tr><td><code>${cname.fqdn}</code></td><td><a href="/hosts/${host.id}">${host.fqdn}</a></td><td>${cname.ttl} s</td>${
@@ -349,7 +349,7 @@ export function domainListBody({
 ${
   domains.length === 0
     ? emptyState("No domains yet. A domain says in which DNS zone the host records are written.")
-    : html`<div class="table-wrap"><table><thead><tr><th>Domain</th><th>Zone</th><th>Provider</th><th>Default TTL</th><th>Wildcards</th><th></th></tr></thead><tbody>
+    : html`<div class="table-wrap" tabindex="0" role="region" aria-label="Domains"><table><thead><tr><th>Domain</th><th>Zone</th><th>Provider</th><th>Default TTL</th><th>Wildcards</th><th></th></tr></thead><tbody>
 ${domains.map(
   (
     domain,
@@ -405,7 +405,7 @@ export function updateTable(
   entries: readonly UpdateLogEntry[],
   hostNames: ReadonlyMap<number, string>,
 ): SafeHtml {
-  return html`<div class="table-wrap"><table><thead><tr><th>Time</th><th>Host</th><th>Result</th><th>Sent</th><th>Caller</th><th class="hide-small">Client</th></tr></thead><tbody>
+  return html`<div class="table-wrap" tabindex="0" role="region" aria-label="Update log"><table><thead><tr><th>Time</th><th>Host</th><th>Result</th><th>Sent</th><th>Caller</th><th class="hide-small">Client</th></tr></thead><tbody>
 ${entries.map(
   (entry) => html`<tr><td>${time(entry.at)}</td><td>${
     entry.hostId === null

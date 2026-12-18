@@ -104,6 +104,8 @@ export interface AuditLogRepository {
   append(entry: NewAuditEntry): AuditEntry;
   /** Newest first. */
   list(options: { readonly limit: number; readonly offset?: number }): AuditEntry[];
+  /** The newest entry with one of `actions` for this entity; `null` if there is none. */
+  latest(entity: string, entityId: string, actions: readonly string[]): AuditEntry | null;
 }
 
 // --- domains -------------------------------------------------------------------
@@ -150,6 +152,8 @@ export interface NewHost {
   readonly ownerUserId?: number | null;
   readonly description?: string;
   readonly enabled?: boolean;
+  /** When the given addresses were set (ISO); defaults to now. */
+  readonly addressesUpdatedAt?: string;
 }
 
 /** Fields an administrator may change; addresses change through `setAddresses`. */
@@ -180,8 +184,8 @@ export interface HostRepository {
   list(): Host[];
   /** @throws NotFoundError, DuplicateError, MissingReferenceError */
   update(id: number, changes: HostChanges): Host;
-  /** Sets addresses and their timestamps. @throws NotFoundError */
-  setAddresses(id: number, changes: AddressChanges): Host;
+  /** Sets addresses and their timestamps (`at`, ISO, defaults to now). @throws NotFoundError */
+  setAddresses(id: number, changes: AddressChanges, at?: string): Host;
   /** Deletes the host together with its CNAMEs and update log; false if it did not exist. */
   delete(id: number): boolean;
 }
@@ -220,7 +224,8 @@ export interface UpdateLogQuery {
 }
 
 export interface UpdateLogRepository {
-  append(entry: NewUpdateLogEntry): UpdateLogEntry;
+  /** `at` (ISO) defaults to now; it is given for imported entries. */
+  append(entry: NewUpdateLogEntry, at?: string): UpdateLogEntry;
   /** Newest first. */
   listRecent(query: UpdateLogQuery): UpdateLogEntry[];
   /** Deletes entries older than `cutoff` (ISO); returns the number deleted. */

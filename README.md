@@ -9,7 +9,7 @@ It replaces a [docker-ddns-server](https://github.com/benjaminbear/docker-ddns-s
 - Event-driven sync to Hetzner Cloud DNS, plus signed webhooks on every change
 - Fully unit-tested, with coverage gates enforced in CI
 
-> **Status:** milestones M0–M7 are done (foundation, domain core, persistence, update API, DNS sync to Hetzner, webhooks, users and sign-in, admin UI). Migration and deployment on srv5 follow in M8.
+> **Status:** milestones M0–M7 and the first half of M8 are done (foundation, domain core, persistence, update API, DNS sync to Hetzner, webhooks, users and sign-in, admin UI, import from docker-ddns-server). Deployment on srv5 follows in M8b.
 > The DynDNS features follow in the next milestones, see the [implementation plan](docs/IMPLEMENTATION_PLAN.md).
 
 ## Quick start
@@ -99,6 +99,20 @@ docker compose exec ddns-manager node dist/cli/main.js user:create admin --admin
 ```
 
 The command prints a temporary password that must be changed at the first sign-in. `user:reset-password <name>` replaces a forgotten password the same way. Sessions are stored server-side, end after 30 minutes without activity or 12 hours after the sign-in, and every admin action is recorded in the audit log.
+
+## Import from docker-ddns-server
+
+`import-legacy` takes over hosts, CNAMEs and the update log from the SQLite database of the Go [docker-ddns-server](https://github.com/benjaminbear/docker-ddns-server). Clients keep working unchanged: each host keeps its update username and password (now stored as an Argon2id hash), and the single `ip` column goes to IPv4 or IPv6 by its family. Work on a copy of `ddns.db`; the import only reads it.
+
+```bash
+docker compose run --rm -v "$PWD/ddns.db.copy:/import/ddns.db:ro" ddns-manager \
+  node dist/cli/main.js import-legacy /import/ddns.db --zone dyndns.example.com=example.com --dry-run
+```
+
+- `--zone <domain>=<zone>` names the DNS zone of each legacy domain that does not exist yet (`dyndns.example.com` lives in the zone `example.com`). Without it nothing is imported. New domains get the provider given with `--provider` (`hetzner` by default) and the most common TTL of their hosts.
+- `--dry-run` lists what would be created or changed, plus notes on rows that are skipped (no password, invalid name, a name or update username already in use) and values that had to change (TTLs outside 60–86400 s).
+- The import can run again, e.g. right before the switch: existing hosts get the legacy TTL, and the legacy address if it is newer than the one here. The legacy password replaces the update secret only if that secret came from an import, not if it was made in the new UI. Other settings changed in the new UI (owner, description, address families) stay. Update log entries are imported only once and appear in the update log at their original time.
+- Every change goes through the outbox like a change in the UI, so the DNS sync and webhooks see it; addresses that were in use but are not public get "allow private addresses" set.
 
 ## Webhooks
 

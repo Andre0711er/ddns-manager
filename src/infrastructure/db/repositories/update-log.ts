@@ -36,14 +36,14 @@ export class SqliteUpdateLogRepository implements UpdateLogRepository {
   ) {}
 
   /** @throws MissingReferenceError if the host does not exist (any more). */
-  append(entry: NewUpdateLogEntry): UpdateLogEntry {
+  append(entry: NewUpdateLogEntry, at?: string): UpdateLogEntry {
     const { lastInsertRowid } = translateConstraints(
       { missingReference: `host ${entry.hostId} does not exist` },
       () =>
         this.db.run(
           `INSERT INTO update_log (host_id, at, result, message, sent_ipv4, sent_ipv6, caller_ip, user_agent)
          VALUES (:hostId, :at, :result, :message, :sentIpv4, :sentIpv6, :callerIp, :userAgent)`,
-          { ...entry, at: isoNow(this.clock) },
+          { ...entry, at: at ?? isoNow(this.clock) },
         ),
     );
     return toEntry(
@@ -70,12 +70,18 @@ export class SqliteUpdateLogRepository implements UpdateLogRepository {
       params["result"] = result;
     }
     if (beforeId !== undefined) {
-      conditions.push("id < :beforeId");
+      // Entries after `beforeId` in the order below (imported entries can be older than
+      // their id says); an id that no longer exists falls back to plain id order.
+      conditions.push(
+        `CASE WHEN EXISTS (SELECT 1 FROM update_log WHERE id = :beforeId)
+           THEN (at, id) < (SELECT at, id FROM update_log WHERE id = :beforeId)
+           ELSE id < :beforeId END`,
+      );
       params["beforeId"] = beforeId;
     }
     const where = conditions.length === 0 ? "" : `WHERE ${conditions.join(" AND ")}`;
     return this.db
-      .all(`SELECT * FROM update_log ${where} ORDER BY id DESC LIMIT :limit`, params)
+      .all(`SELECT * FROM update_log ${where} ORDER BY at DESC, id DESC LIMIT :limit`, params)
       .map(toEntry);
   }
 

@@ -112,4 +112,19 @@ describe("SqliteUpdateLogRepository", () => {
     expect(list({ limit: 10, hostId: b.id })).toEqual([ids[1]]);
     expect(list({ limit: 2, beforeId: ids[3] })).toEqual([ids[2], ids[1]]);
   });
+
+  it("orders by time, so imported older entries sort and page in their place", () => {
+    const { repositories, clock } = createTestDatabase();
+    clock.advance(60_000);
+    const recent = repositories.updateLog.append(entry()).id;
+    const older = repositories.updateLog.append(entry(), "2026-12-01T00:00:00.000Z").id;
+    const oldest = repositories.updateLog.append(entry(), "2026-11-01T00:00:00.000Z").id;
+    const list = (query: Parameters<typeof repositories.updateLog.listRecent>[0]) =>
+      repositories.updateLog.listRecent(query).map((e) => e.id);
+
+    expect(list({ limit: 10 })).toEqual([recent, older, oldest]);
+    expect(list({ limit: 10, beforeId: recent })).toEqual([older, oldest]);
+    expect(list({ limit: 10, beforeId: older })).toEqual([oldest]);
+    expect(list({ limit: 10, beforeId: 999 })).toEqual([recent, older, oldest]);
+  });
 });

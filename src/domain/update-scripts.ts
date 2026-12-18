@@ -131,7 +131,16 @@ AUTHORIZATION=${shellQuote(basicAuthorization(input.username, input.secret))}`;
 #   install -m 700 ${file} /usr/local/bin/${file}
 #   crontab -e    and add:    */5 * * * * /usr/local/bin/${file}
 #
-# The file contains the update secret: keep it readable for its owner only.
+# The log goes to ${file.replace(/\.sh$/, ".log")} in the home directory of the
+# user that runs it (DDNS_LOGFILE overrides). The file contains the update
+# secret: keep it readable for its owner only.${
+    tool === "wget"
+      ? `
+# GNU wget gets the credentials from a private wgetrc; BusyBox wget can only take
+# them on its command line, where other local users can see them in the process
+# list. On shared systems, prefer the curl script.`
+      : ""
+  }
 
 DDNS_HOST=${shellQuote(input.fqdn)}
 ${credentials}
@@ -148,7 +157,10 @@ UPDATE_PATH=${shellQuote(t.updatePath)}
     : ""
 }UPDATE_IPV4=${input.ipv4 ? 1 : 0}
 UPDATE_IPV6=${input.ipv6 ? 1 : 0}
-LOGFILE=/tmp/${file.replace(/\.sh$/, ".log")}
+# Not in /tmp: other users could put a symlink there under this name.
+LOG_DIR=$HOME
+if [ -z "$LOG_DIR" ] || [ ! -d "$LOG_DIR" ]; then LOG_DIR=$(dirname "$0"); fi
+LOGFILE="$LOG_DIR/${file.replace(/\.sh$/, ".log")}"
 if [ -n "$DDNS_LOGFILE" ]; then LOGFILE=$DDNS_LOGFILE; fi
 
 # Public DNS servers, by address, tried in this order.
@@ -299,6 +311,12 @@ http_get() { # FAMILY HOST
   fi
 }
 
+# The credentials as curl configuration, read from standard input (-K -), so
+# they do not show up in the process list.
+curl_config() {
+  printf 'user = "%s"\n' "$(printf '%s' "$LOGIN:$PASSWORD" | sed 's/[\\"]/\\&/g')"
+}
+
 # Sends the update: to the server's IPv4 address, then its IPv6 address (both
 # from the public DNS servers), and last through the local resolver.
 send_update() { # QUERY
@@ -316,9 +334,9 @@ send_update() { # QUERY
       fi
     fi
     if [ -n "$pin" ]; then
-      reply=$(curl -sS --max-time 30 -A "$USER_AGENT" -u "$LOGIN:$PASSWORD" --resolve "$pin" "$UPDATE_URL?$1" 2>&1)
+      reply=$(curl_config | curl -sS --max-time 30 -A "$USER_AGENT" -K - --resolve "$pin" "$UPDATE_URL?$1" 2>&1)
     else
-      reply=$(curl -sS --max-time 30 -A "$USER_AGENT" -u "$LOGIN:$PASSWORD" "$UPDATE_URL?$1" 2>&1)
+      reply=$(curl_config | curl -sS --max-time 30 -A "$USER_AGENT" -K - "$UPDATE_URL?$1" 2>&1)
     fi
     if is_answer "$reply"; then
       printf '%s\n' "$reply"
@@ -336,8 +354,10 @@ function wgetFunctions(): string {
   return String.raw`# GNU wget retries 20 times by default and drops error bodies; BusyBox wget
 # knows neither option.
 WGET_OPTIONS=''
+WGET_GNU=0
 if wget --version 2> /dev/null | grep -q 'GNU Wget'; then
   WGET_OPTIONS='--tries=2 --content-on-error'
+  WGET_GNU=1
 fi
 
 # GET https://HOST/ (the host name decides the address family). wget cannot be
@@ -365,8 +385,16 @@ openssl_get() { # ADDRESS PATH
 # to the server's IPv4 and IPv6 addresses from the public DNS servers.
 send_update() { # QUERY
   wget_status=0
-  # shellcheck disable=SC2086 # WGET_OPTIONS holds several options
-  reply=$(wget -q -O - -T 30 -U "$USER_AGENT" $WGET_OPTIONS --header "Authorization: $AUTHORIZATION" "$UPDATE_URL?$1" 2>&1) || wget_status=$?
+  if [ "$WGET_GNU" = 1 ] && wgetrc=$(mktemp 2> /dev/null); then
+    # GNU wget: the header from a private wgetrc, not the command line.
+    printf 'header = Authorization: %s\n' "$AUTHORIZATION" > "$wgetrc"
+    # shellcheck disable=SC2086 # WGET_OPTIONS holds several options
+    reply=$(WGETRC=$wgetrc wget -q -O - -T 30 -U "$USER_AGENT" $WGET_OPTIONS "$UPDATE_URL?$1" 2>&1) || wget_status=$?
+    rm -f "$wgetrc"
+  else
+    # shellcheck disable=SC2086 # WGET_OPTIONS holds several options
+    reply=$(wget -q -O - -T 30 -U "$USER_AGENT" $WGET_OPTIONS --header "Authorization: $AUTHORIZATION" "$UPDATE_URL?$1" 2>&1) || wget_status=$?
+  fi
   if is_answer "$reply"; then
     printf '%s\n' "$reply"
     is_success "$reply"
@@ -511,9 +539,14 @@ function Invoke-Get([string]$Url, [string]$UrlHost, [int]$Port, [string]$Address
       if ($Address.Contains(':')) { $pinned = '[' + $Address + ']' }
       $curlArgs += @('--resolve', ('{0}:{1}:{2}' -f $UrlHost, $Port, $pinned))
     }
-    if ($Auth) { $curlArgs += @('-H', ('Authorization: ' + $Auth)) }
     $curlArgs += $Url
-    $output = & $Curl.Source @curlArgs 2>&1
+    if ($Auth) {
+      # The header as curl configuration on standard input, not in the process list.
+      $curlArgs = @('-K', '-') + $curlArgs
+      $output = ('header = "Authorization: ' + $Auth + '"') | & $Curl.Source @curlArgs 2>&1
+    } else {
+      $output = & $Curl.Source @curlArgs 2>&1
+    }
     return (($output | ForEach-Object { [string]$_ }) -join [Environment]::NewLine).Trim()
   }
   try {

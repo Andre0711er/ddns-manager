@@ -130,7 +130,20 @@ describe("updateScripts", () => {
 // --- running the shell scripts against stubs ---------------------------------------
 
 /** Tools the scripts use besides the shell, taken from the system. */
-const SYSTEM_TOOLS = ["awk", "cat", "date", "grep", "mv", "sed", "tail", "tr", "wc"];
+const SYSTEM_TOOLS = [
+  "awk",
+  "cat",
+  "date",
+  "dirname",
+  "grep",
+  "mktemp",
+  "mv",
+  "rm",
+  "sed",
+  "tail",
+  "tr",
+  "wc",
+];
 
 const STUBS: Record<string, string> = {
   // dig +short ... [-c CLASS] -t TYPE NAME @SERVER: answers from dns/<TYPE NAME SERVER>.
@@ -173,6 +186,9 @@ exit 1
 printf 'curl' >> "$STUB_DIR/calls"
 for arg in "$@"; do printf ' [%s]' "$arg" >> "$STUB_DIR/calls"; done
 echo >> "$STUB_DIR/calls"
+case " $* " in
+  *" -K - "*) printf 'config: %s\n' "$(cat)" >> "$STUB_DIR/calls" ;;
+esac
 url=''; pin='local'; previous=''
 for arg in "$@"; do
   if [ "$previous" = --resolve ]; then pin=$arg; fi
@@ -192,6 +208,7 @@ if [ "$1" = --version ]; then cat "$STUB_DIR/wget-version" 2> /dev/null; exit 0;
 printf 'wget' >> "$STUB_DIR/calls"
 for arg in "$@"; do printf ' [%s]' "$arg" >> "$STUB_DIR/calls"; done
 echo >> "$STUB_DIR/calls"
+if [ -n "$WGETRC" ]; then printf 'wgetrc: %s\n' "$(cat "$WGETRC")" >> "$STUB_DIR/calls"; fi
 url=''
 for arg in "$@"; do url=$arg; done
 case $url in
@@ -223,7 +240,10 @@ fi
 interface Sandbox {
   /** Sets what a stub answers. */
   readonly answer: (path: string, content: string) => void;
-  readonly run: (script: string) => { status: number | null; log: string; calls: string[] };
+  readonly run: (
+    script: string,
+    env?: Record<string, string>,
+  ) => { status: number | null; log: string; calls: string[] };
   readonly read: (path: string) => string;
   readonly logfile: string;
 }
@@ -249,11 +269,11 @@ function sandbox(stubs: readonly string[] = ["dig", "curl"]): Sandbox {
     logfile,
     answer: (path, content) => writeFileSync(join(stubDir, path), content),
     read: (path) => readFileSync(join(stubDir, path), "utf8"),
-    run: (script) => {
+    run: (script, env = { DDNS_LOGFILE: logfile }) => {
       const file = join(root, "script.sh");
       writeFileSync(file, script);
       const result = spawnSync("/bin/sh", [file], {
-        env: { PATH: bin, STUB_DIR: stubDir, DDNS_LOGFILE: logfile },
+        env: { PATH: bin, STUB_DIR: stubDir, ...env },
         encoding: "utf8",
       });
       const calls = join(stubDir, "calls");
@@ -311,8 +331,9 @@ describe("shell script with curl", () => {
     expect(log).toBe(
       "Address changed: IPv4 9.9.9.10 -> 9.9.9.11;\nUpdated: good 9.9.9.11,2001:db8::10\n",
     );
+    expect(calls).toContain(`config: user = "home:it's a \\"secret\\" $x"`);
     expect(updateCalls(calls)).toEqual([
-      `curl [-sS] [--max-time] [30] [-A] [ddns-manager-update-script/1 (curl)] [-u] [home:it's a "secret" $x] [--resolve] [dyndns.example.com:443:198.51.100.5] [https://dyndns.example.com/nic/update?hostname=home.dyndns.example.com&myipv4=9.9.9.11&myipv6=2001:db8::10]`,
+      `curl [-sS] [--max-time] [30] [-A] [ddns-manager-update-script/1 (curl)] [-K] [-] [--resolve] [dyndns.example.com:443:198.51.100.5] [https://dyndns.example.com/nic/update?hostname=home.dyndns.example.com&myipv4=9.9.9.11&myipv6=2001:db8::10]`,
     ]);
   });
 
@@ -352,7 +373,7 @@ describe("shell script with curl", () => {
       "curl [-6] [-fsS] [--max-time] [10] [-A] [ddns-manager-update-script/1 (curl)] [https://ipv6.icanhazip.com/]",
     );
     expect(updateCalls(calls)).toEqual([
-      `curl [-sS] [--max-time] [30] [-A] [ddns-manager-update-script/1 (curl)] [-u] [home:it's a "secret" $x] [http://localhost:8080/nic/update?hostname=home.dyndns.example.com&myipv4=9.9.9.13&myipv6=2001:db8::13]`,
+      `curl [-sS] [--max-time] [30] [-A] [ddns-manager-update-script/1 (curl)] [-K] [-] [http://localhost:8080/nic/update?hostname=home.dyndns.example.com&myipv4=9.9.9.13&myipv6=2001:db8::13]`,
     ]);
   });
 
@@ -440,6 +461,20 @@ describe("shell script with curl", () => {
     expect(log).toContain("Updated: nochg 9.9.9.19");
   });
 
+  it("logs to the home directory by default, else next to the script", () => {
+    const box = sandbox();
+    const home = mkdtempSync(join(tmpdir(), "ddns-home-"));
+
+    box.run(script, { HOME: home });
+    expect(readFileSync(join(home, "ddns-update-home.dyndns.example.com.log"), "utf8")).toContain(
+      "No public address found",
+    );
+
+    box.run(script, { HOME: join(home, "missing") });
+    const beside = join(box.logfile, "..", "ddns-update-home.dyndns.example.com.log");
+    expect(readFileSync(beside, "utf8")).toContain("No public address found");
+  });
+
   it("trims a large log to its last 500 lines", () => {
     const box = sandbox();
     addresses(box, { v4: "9.9.9.20" }, { v4: "9.9.9.20" });
@@ -487,6 +522,8 @@ describe("shell script with wget", () => {
     expect(status).toBe(1);
     expect(log).toContain("Update failed: badauth");
     expect(updateCalls(calls)[0]).toContain("[--tries=2] [--content-on-error]");
+    expect(updateCalls(calls)[0]).not.toContain("Authorization");
+    expect(calls).toContain(`wgetrc: header = Authorization: ${AUTHORIZATION}`);
   });
 
   it("reaches the server with openssl at its public addresses when wget cannot resolve it", () => {
@@ -623,6 +660,7 @@ describe.skipIf(PWSH === "")("PowerShell script", { timeout: 30_000 }, () => {
     expect(log).toBe(
       "Address changed: IPv4 9.9.9.10 -> 9.9.9.11; IPv6 none -> 2001:db8::11\nUpdated: good 9.9.9.11,2001:db8::11\n",
     );
+    expect(calls).toContain(`config: header = "Authorization: ${AUTHORIZATION}"`);
     expect(updateCalls(calls)).toEqual(
       [
         "[--resolve] [dyndns.example.com:443:198.51.100.5] ",
@@ -630,7 +668,7 @@ describe.skipIf(PWSH === "")("PowerShell script", { timeout: 30_000 }, () => {
         "",
       ].map(
         (pin) =>
-          `curl [-sS] [--max-time] [30] [-A] [ddns-manager-update-script/1 (powershell)] ${pin}[-H] [Authorization: ${AUTHORIZATION}] [https://dyndns.example.com/nic/update?hostname=home.dyndns.example.com&myipv4=9.9.9.11&myipv6=2001:db8::11]`,
+          `curl [-K] [-] [-sS] [--max-time] [30] [-A] [ddns-manager-update-script/1 (powershell)] ${pin}[https://dyndns.example.com/nic/update?hostname=home.dyndns.example.com&myipv4=9.9.9.11&myipv6=2001:db8::11]`,
       ),
     );
   });

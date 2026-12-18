@@ -95,7 +95,7 @@ Each run compares the public IPv4 and IPv6 address with the published A and AAAA
 - **The own address** comes from DNS servers that answer with the caller's address (OpenDNS, Google, Cloudflare), so no name has to be resolved; web services (ipify, icanhazip) are the fallback, reached at the addresses the public DNS servers give.
 - **The update** goes to the server's IPv4 address from the public DNS servers, then its IPv6 address, and only last through the local resolver. curl and `curl.exe` use `--resolve`, which keeps certificate checks for the server's name; the wget script uses `openssl s_client` with the same check when wget cannot resolve the name.
 
-Install instructions (cron line, Windows scheduled task, file permissions) are at the top of each script. The scripts contain the update secret: keep them readable for their owner only.
+Install instructions (cron line, Windows scheduled task, file permissions) are at the top of each script. The shell scripts log to `ddns-update-<host>.log` in the home directory of the user running them, the PowerShell script next to itself. The scripts contain the update secret: keep them readable for their owner only. They hand it to curl and GNU wget through standard input or a private file, never on the command line, so other local users cannot read it from the process list; only BusyBox wget has no way around that.
 
 ## DNS sync
 

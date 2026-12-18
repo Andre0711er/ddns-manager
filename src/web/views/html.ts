@@ -1,4 +1,4 @@
-/** Minimal HTML templating with escaping by default (until the JSX views of M7). */
+/** Minimal HTML templating with escaping by default. */
 
 /** HTML that is already safe and must not be escaped again. */
 export class SafeHtml {

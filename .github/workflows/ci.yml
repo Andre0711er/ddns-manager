@@ -25,6 +25,17 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
 
+      - name: Tag matches package.json and the changelog
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          package_version="$(node -p 'require("./package.json").version')"
+          if [ "$package_version" != "$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $package_version"
+            exit 1
+          fi
+          scripts/release-notes.sh "$version" > /dev/null
+
       - run: npm ci --ignore-scripts
       # Known vulnerabilities in what ships in the image (ASVS 14.2.1).
       - run: npm audit --omit=dev --audit-level=high
@@ -71,7 +82,8 @@ jobs:
 
   docker:
     name: Docker image
-    needs: check
+    # A release image is only pushed after the end-to-end tests have passed as well.
+    needs: [check, e2e]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -130,3 +142,21 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: VERSION=${{ steps.meta.outputs.version }}
           cache-from: type=gha
+
+  release:
+    name: GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: docker
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Create release with the changelog section as notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/release-notes.sh "${GITHUB_REF_NAME#v}" > "$RUNNER_TEMP/release-notes.md"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"

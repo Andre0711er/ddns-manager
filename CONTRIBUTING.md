@@ -31,5 +31,22 @@ This runs exactly what CI runs: Biome, the TypeScript compiler and Vitest with c
 
 ## Dependencies
 
-- Versions are pinned exactly; Renovate opens update PRs.
+- Versions are pinned exactly; Dependabot opens weekly update PRs for npm packages, the base image and the GitHub Actions.
 - `npm ci --ignore-scripts` is used in CI and Docker. A dependency that needs an install script has to be approved explicitly.
+
+## Releases
+
+Versions follow [Semantic Versioning](https://semver.org/). A release is a `vX.Y.Z` tag on `main`:
+
+1. In a pull request, set `version` in `package.json` (`npm version X.Y.Z --no-git-tag-version`) and add a section `## X.Y.Z (YYYY-MM-DD)` at the top of [CHANGELOG.md](CHANGELOG.md).
+2. After the merge, tag the merge commit on `main` and push the tag:
+
+   ```bash
+   git switch main && git pull
+   git tag -a vX.Y.Z -m "vX.Y.Z"
+   git push origin vX.Y.Z
+   ```
+
+3. CI checks that the tag matches `package.json` and has a changelog section, runs all tests, then pushes `ghcr.io/andre0711er/ddns-manager` with the tags `X.Y.Z`, `X.Y` and `latest`, and creates a GitHub release with the changelog section as notes.
+
+Never move or reuse a released tag; fix mistakes with a new patch release.

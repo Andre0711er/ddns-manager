@@ -9,7 +9,7 @@ It replaces a [docker-ddns-server](https://github.com/benjaminbear/docker-ddns-s
 - Event-driven sync to Hetzner Cloud DNS, plus signed webhooks on every change
 - Fully unit-tested, with coverage gates enforced in CI
 
-> **Status:** milestone M0 (foundation) is done: project skeleton, CI and Docker image.
+> **Status:** milestones M0 (foundation) and M1 (domain core) are done.
 > The DynDNS features follow in the next milestones, see the [implementation plan](docs/IMPLEMENTATION_PLAN.md).
 
 ## Quick start
@@ -32,7 +32,7 @@ docker run --rm -p 8080:8080 ddns-manager
 
 ## Configuration
 
-All settings are environment variables. Each one can also be read from a file (Docker secrets) by appending `_FILE`, e.g. `DDNS_PORT_FILE=/run/secrets/port`.
+All settings are environment variables. Each one can also be read from a file (Docker secrets) by appending `_FILE`, e.g. `DDNS_PORT_FILE=/run/secrets/port`. Only `DDNS_*` variables are resolved this way.
 
 | Variable | Default | Description |
 |---|---|---|

@@ -296,7 +296,7 @@ interface DnsProvider {
 
 `dnserr` does not occur in normal operation: the DNS sync runs asynchronously through the outbox, so provider errors never reach the client.
 
-- **Compatibility mode:** with `DDNS_UPDATE_RESPONSE_STYLE=legacy`, the server responds exactly like the Go original (`good` without the IP, errors as HTTP 400). This protects scripts that check for the exact text.
+- **Compatibility mode:** with `DDNS_UPDATE_RESPONSE_STYLE=legacy`, the server responds exactly like the Go original (`good` without the IP, errors as HTTP 400). This protects scripts that check for the exact text. Like the original, legacy mode also skips invalid addresses (e.g. an unreplaced router placeholder such as `<ipaddr>`) and falls back to the caller's address instead of answering `badrequest`.
 - **Rate limits:** per host and IP (e.g. 30/min), progressive delay after failed authentication.
 
 ### 3.8 Users, roles and authentication
@@ -387,7 +387,7 @@ All timestamps are UTC (ISO 8601). Log retention (previously `DDNS_CLEAR_LOG_INT
 
 ### 3.11 Configuration
 
-Domains, webhooks and users are managed in the UI (database). Environment variables only carry operational parameters. They are validated with Zod at startup (fail fast). Every variable can alternatively be read from a Docker secret using the `_FILE` suffix.
+Domains, webhooks and users are managed in the UI (database). Environment variables only carry operational parameters. They are validated with Zod at startup (fail fast). Every `DDNS_*` variable can alternatively be read from a Docker secret using the `_FILE` suffix; other `*_FILE` variables in the environment (e.g. `SSL_CERT_FILE`) are ignored.
 
 | Variable | Example | Purpose |
 |---|---|---|

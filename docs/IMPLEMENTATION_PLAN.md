@@ -119,13 +119,23 @@ Notes:
 - `allow_wildcard` on a domain means: every host and CNAME of the domain also gets `*.<name>` with the same values.
 - Admin changes (`host.created`, `host.updated`, `host.deleted`, `cname.*`) are already handled by the sync; they are emitted once the admin UI exists (M7).
 
-### M5 – Webhooks
+### M5 – Webhooks ✅
 
-- [ ] `WebhookService`: manage endpoints, event filters, encrypted secrets (AES-256-GCM)
-- [ ] Signing per Standard Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature`), tested against the official test vectors
-- [ ] Delivery with timeout, retries via the outbox, delivery log, redelivery, test event
-- [ ] SSRF protection (check DNS resolution, private targets only via allowlist)
-- [ ] Example receiver in the docs (signature verification in TypeScript)
+- [x] `WebhookService`: manage endpoints, event filters (event types or `*`), encrypted secrets (AES-256-GCM, key derived from `DDNS_APP_SECRET` with HKDF), secret rotation
+- [x] Signing per Standard Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature`), tested against the example vector of the specification
+- [x] Delivery with a 10 s timeout through its own queue (`webhook_queue`, migration 0003, one row per endpoint and event) with the outbox retry schedule, delivery log with every attempt, redelivery, test event
+- [x] SSRF protection: every resolved address is checked at connect time; private targets and plain HTTP only via `DDNS_WEBHOOK_ALLOWED_TARGETS`; no credentials in URLs, no redirects
+- [x] Example receiver in the docs ([WEBHOOKS.md](WEBHOOKS.md))
+
+Notes:
+
+- The sender uses `node:http`/`node:https` instead of `fetch`, because only there a custom DNS lookup can check every address right before connecting. Literal IP addresses in URLs are checked separately, as they skip the lookup.
+- The outbox handler only queues webhook deliveries; a separate worker sends them. Slow or dead endpoints therefore never hold up the DNS sync, and a receiver's `Retry-After` only delays its own deliveries. The outbox dispatcher and the webhook worker share one queue runner.
+- Deleting or deactivating an endpoint stops its pending deliveries; a delivery that was in flight when the endpoint was deleted is dropped quietly.
+- An endpoint only receives events that occurred after it was created, so a new endpoint is not flooded with retries of old events.
+- Test events are stored (for the delivery log) but marked processed, so they reach only the endpoint they were sent to.
+- Endpoints are managed through `WebhookService`; the admin UI for it follows in M7.
+- `Retry-After` parsing moved into a shared module and only accepts real HTTP dates.
 
 ### M6 – Users and authentication
 

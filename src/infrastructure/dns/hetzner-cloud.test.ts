@@ -6,7 +6,6 @@ import {
   type HetznerCloudOptions,
   HetznerCloudProvider,
   MANAGED_BY_LABEL,
-  retryAfter,
   ZONE_DEFAULT_TTL,
 } from "./hetzner-cloud.js";
 
@@ -517,24 +516,5 @@ describe("HetznerCloudProvider errors", () => {
     await new HetznerCloudProvider({ token: "t" }).remove("example.com", home.name, "A");
 
     api.expectDone();
-  });
-});
-
-describe("retryAfter", () => {
-  const now = Date.parse("2026-12-18T09:00:00.000Z");
-  const headers = (init: Record<string, string>) => new Headers(init);
-
-  it("reads Retry-After in seconds or as an HTTP date", () => {
-    expect(retryAfter(headers({ "retry-after": "15" }), now)).toBe(15_000);
-    expect(retryAfter(headers({ "retry-after": "Fri, 18 Dec 2026 09:01:00 GMT" }), now)).toBe(
-      60_000,
-    );
-    expect(retryAfter(headers({ "retry-after": "Fri, 18 Dec 2026 08:00:00 GMT" }), now)).toBe(0);
-  });
-
-  it("returns undefined without a usable Retry-After", () => {
-    expect(retryAfter(headers({}), now)).toBeUndefined();
-    expect(retryAfter(headers({ "retry-after": "soon" }), now)).toBeUndefined();
-    expect(retryAfter(headers({ "ratelimit-reset": String(now / 1000 + 5) }), now)).toBeUndefined();
   });
 });

@@ -7,9 +7,9 @@ import type {
 } from "../application/ports.js";
 import { nextAttemptAt } from "../application/retry-policy.js";
 import type { Logger } from "../infrastructure/logging/logger.js";
+import { QueueRunner } from "./queue-runner.js";
 
-export const DEFAULT_POLL_INTERVAL_MS = 5000;
-export const DEFAULT_BATCH_SIZE = 50;
+export { DEFAULT_BATCH_SIZE, DEFAULT_POLL_INTERVAL_MS } from "./queue-runner.js";
 
 export interface OutboxDispatcherOptions {
   readonly repositories: TransactionRunner & { readonly outbox: OutboxRepository };
@@ -25,81 +25,42 @@ export interface OutboxDispatcherOptions {
  * Hands outbox events to the handlers, oldest first. `notify` wakes it right
  * after a change; a timer catches retries that became due. A failed event is
  * retried on the schedule of the retry policy and given up after 24 hours.
+ * Handlers must be quick and only depend on the DNS provider or the database;
+ * slow work such as webhook delivery belongs in its own queue.
  */
 export class OutboxDispatcher {
   readonly #options: OutboxDispatcherOptions;
-  readonly #abort = new AbortController();
-  #timer: NodeJS.Timeout | undefined;
-  #running: Promise<void> | null = null;
-  #again = false;
-  #stopped = false;
+  readonly #runner: QueueRunner<OutboxEntry>;
 
   constructor(options: OutboxDispatcherOptions) {
     this.#options = options;
-  }
-
-  start(): void {
-    this.#timer = setInterval(
-      () => this.notify(),
-      this.#options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
-    );
-    this.#timer.unref();
-    this.notify();
-  }
-
-  /**
-   * Processes due events soon. Safe to call inside a transaction: the work
-   * starts in a later turn of the event loop, after the commit.
-   */
-  notify(): void {
-    if (this.#stopped) {
-      return;
-    }
-    if (this.#running !== null) {
-      this.#again = true;
-      return;
-    }
-    this.#running = this.#loop().finally(() => {
-      this.#running = null;
+    this.#runner = new QueueRunner({
+      name: "outbox dispatch",
+      fetchDue: (limit) => options.repositories.outbox.findDue(limit),
+      process: (entry, signal) => this.#process(entry, signal),
+      logger: options.logger,
+      ...(options.pollIntervalMs === undefined ? {} : { pollIntervalMs: options.pollIntervalMs }),
+      ...(options.batchSize === undefined ? {} : { batchSize: options.batchSize }),
     });
   }
 
+  start(): void {
+    this.#runner.start();
+  }
+
+  /** Processes due events soon; safe to call inside a transaction. */
+  notify(): void {
+    this.#runner.notify();
+  }
+
   /** Stops the timer, aborts handlers that are still running and waits for them. */
-  async stop(): Promise<void> {
-    this.#stopped = true;
-    clearInterval(this.#timer);
-    this.#abort.abort(new Error("dispatcher stopped"));
-    await this.#running;
+  stop(): Promise<void> {
+    return this.#runner.stop();
   }
 
-  async #loop(): Promise<void> {
-    await new Promise((resolve) => setImmediate(resolve));
-    do {
-      this.#again = false;
-      try {
-        await this.#drain();
-      } catch (error) {
-        this.#options.logger.error({ err: error }, "outbox dispatch failed");
-      }
-    } while (this.#again && !this.#stopped);
-  }
-
-  async #drain(): Promise<void> {
-    const batchSize = this.#options.batchSize ?? DEFAULT_BATCH_SIZE;
-    while (!this.#stopped) {
-      const due = this.#options.repositories.outbox.findDue(batchSize);
-      for (const entry of due) {
-        if (this.#stopped) return;
-        await this.#process(entry);
-      }
-      if (due.length < batchSize) return;
-    }
-  }
-
-  async #process(entry: OutboxEntry): Promise<void> {
+  async #process(entry: OutboxEntry, signal: AbortSignal): Promise<void> {
     const { repositories, handlers, clock, logger } = this.#options;
     const { event } = entry;
-    const signal = this.#abort.signal;
 
     const failures: { readonly handler: EventHandler; readonly error: unknown }[] = [];
     for (const handler of handlers) {

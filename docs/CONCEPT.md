@@ -230,9 +230,9 @@ Example payload:
 **Webhook security**
 
 - Signed according to the **Standard Webhooks** specification: headers `webhook-id`, `webhook-timestamp` and `webhook-signature` (`v1,<base64(HMAC-SHA256)>` over `id.timestamp.body`). Receivers can use existing libraries and protect themselves against replays.
-- One secret per endpoint, stored encrypted in the database (AES-256-GCM with `APP_SECRET`).
-- 10 s timeout; HTTPS only, plain HTTP only for explicitly allowed internal targets.
-- **SSRF protection:** private, loopback and link-local targets are blocked unless allowlisted (e.g. an internal n8n instance).
+- One secret per endpoint, stored encrypted in the database (AES-256-GCM, key derived from `DDNS_APP_SECRET` with HKDF).
+- 10 s timeout; HTTPS only, plain HTTP only for explicitly allowed internal targets; redirects are not followed.
+- **SSRF protection:** private, loopback and link-local targets are blocked unless allowlisted in `DDNS_WEBHOOK_ALLOWED_TARGETS` (e.g. an internal n8n instance). Every resolved address is checked when the connection is made, which also stops DNS rebinding.
 - Delivery log with status, HTTP code, duration and a truncated response; "Send test" and "Redeliver" buttons.
 
 This makes the old middleware obsolete. Its logic (Hetzner rrset API, name mapping) moves into the `HetznerCloudProvider`. If desired, it could be kept temporarily as a webhook receiver. That is not recommended, because it means a second component with its own token and its own failure behavior.
@@ -398,6 +398,7 @@ Domains, webhooks and users are managed in the UI (database). Environment variab
 | `DDNS_HETZNER_API_TOKEN_FILE` | `/run/secrets/hetzner_token` | Hetzner Cloud API token |
 | `DDNS_PROVIDER_MODE` | `live` \| `dry-run` | Shadow operation during migration |
 | `DDNS_TRUSTED_PROXIES` | `172.16.0.0/12` | `X-Forwarded-For` is only honored from these peers |
+| `DDNS_WEBHOOK_ALLOWED_TARGETS` | `172.20.0.0/16` | Webhook targets that may be private or use plain HTTP |
 | `DDNS_RECONCILE_INTERVAL` | `1h` | Drift check |
 | `DDNS_LOG_RETENTION_DAYS` | `90` | Replaces `DDNS_CLEAR_LOG_INTERVAL` |
 | `DDNS_BACKUP_DIR` | `data/backups` | Target of the daily backups |
@@ -424,7 +425,7 @@ The goal "fully tested" is made measurable through coverage gates in CI and back
 |---|---|---|---|
 | Domain core | Vitest, table-driven, `fast-check` (property-based) | IP parsing/classification incl. edge cases (IPv4-mapped, zone IDs, prefixes), hostname rules, DynDNS parameters, response codes, change detection | **100 %** |
 | Services | Vitest, in-memory SQLite, fakes for clock/provider/sender | Update flow, outbox, retries/backoff, reconciler, auth, role checks | ≥ 95 % |
-| Adapters | Injected `fetch` with scripted responses (no real network) | Hetzner client: 200/401/404/409/422/429/5xx, timeouts, `Retry-After`; webhook sender and signing (test vectors from the Standard Webhooks spec) | ≥ 90 % |
+| Adapters | Injected `fetch` with scripted responses; local HTTP/HTTPS servers (no outside network) | Hetzner client: 200/401/404/409/422/429/5xx, timeouts, `Retry-After`; webhook sender (TLS, SSRF blocks, timeouts) and signing (example vector of the Standard Webhooks spec) | ≥ 90 % |
 | HTTP/routes | Hono `app.request()` | Auth, CSRF, status codes, headers (CSP, `Vary`), partial vs. full page, DynDNS responses in both response styles | ≥ 90 % |
 | Views | Render JSX, parse with `linkedom` | Escaping (XSS), ARIA attributes, htmx attributes (e.g. missing `:inherited`) | ≥ 90 % |
 | Migration | Synthetic Go database as fixture | Import, password hashing, v4/v6 split, idempotency | 100 % |

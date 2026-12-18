@@ -71,6 +71,41 @@ export interface UpdateLogEntry {
 
 export type SyncStatus = "pending" | "synced" | "failed";
 
+/** An event type a webhook subscribes to, or `*` for all of them. */
+export type WebhookEventFilter = string;
+
+export interface Webhook {
+  readonly id: number;
+  readonly name: string;
+  readonly url: string;
+  /** Event types delivered to this endpoint; `["*"]` means all. */
+  readonly eventTypes: readonly WebhookEventFilter[];
+  readonly active: boolean;
+  /** The signing secret, encrypted with the app secret. */
+  readonly secretEnc: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export type DeliveryStatus = "delivered" | "failed";
+
+export interface WebhookDelivery {
+  readonly id: number;
+  readonly webhookId: number;
+  readonly eventId: string;
+  /** 1 for the first try of this event at this endpoint, then counting up. */
+  readonly attempt: number;
+  readonly status: DeliveryStatus;
+  /** `null` if no response arrived. */
+  readonly httpStatus: number | null;
+  readonly durationMs: number | null;
+  /** Start of the response body. */
+  readonly responseExcerpt: string | null;
+  /** Why no response arrived (timeout, blocked target, …). */
+  readonly error: string | null;
+  readonly at: string;
+}
+
 export interface SyncState {
   readonly provider: DnsProviderName;
   readonly recordName: string;

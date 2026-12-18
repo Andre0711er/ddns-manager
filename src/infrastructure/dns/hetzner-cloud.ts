@@ -10,6 +10,7 @@ import { type Clock, type DnsProvider, systemClock } from "../../application/por
 import { relativeName } from "../../domain/hostname.js";
 import { parseIp } from "../../domain/ip.js";
 import { RECORD_TYPES, type RecordSet, type RecordType } from "../../domain/records.js";
+import { parseRetryAfter } from "../http/retry-after.js";
 
 export const HETZNER_API_URL = "https://api.hetzner.cloud/v1";
 /** Label put on record sets this application creates, so they can be told apart in the console. */
@@ -255,7 +256,9 @@ export class HetznerCloudProvider implements DnsProvider {
     }
     const retryAfterMs =
       response.status === 429 || response.status === 503
-        ? retryAfter(response.headers, this.#clock.now())
+        ? // Not RateLimit-Reset: it marks the full refill of the hourly budget,
+          // while the next request is allowed after about a second.
+          parseRetryAfter(response.headers.get("retry-after"), this.#clock.now())
         : undefined;
     return new ProviderError(`hetzner: ${what} failed: ${detail}`, {
       status: response.status,
@@ -282,24 +285,6 @@ function parse<T>(schema: z.ZodType<T>, body: unknown): T {
 
 function formatError(error: { readonly code: string; readonly message: string }): string {
   return `${error.code}: ${error.message}`;
-}
-
-/**
- * Wait time from `Retry-After` (seconds or HTTP date). Hetzner's
- * `RateLimit-Reset` is deliberately ignored: it says when the whole hourly
- * budget is refilled, while the next request is allowed after about a second,
- * so the normal retry schedule fits better.
- */
-export function retryAfter(headers: Headers, now: number): number | undefined {
-  const value = headers.get("retry-after");
-  if (value === null) {
-    return undefined;
-  }
-  if (/^\d+$/.test(value)) {
-    return Number(value) * 1000;
-  }
-  const date = Date.parse(value);
-  return Number.isNaN(date) ? undefined : Math.max(0, date - now);
 }
 
 function isManagedType(type: string): type is RecordType {

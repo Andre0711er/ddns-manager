@@ -1,5 +1,6 @@
 import { existsSync, mkdtempSync, readdirSync } from "node:fs";
-import { createServer } from "node:net";
+import { createServer as createHttpServer, type IncomingHttpHeaders } from "node:http";
+import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ import { ConfigError } from "./config.js";
 import { createEvent } from "./domain/events.js";
 import { parseIp } from "./domain/ip.js";
 import { Database } from "./infrastructure/db/database.js";
+import { verifyWebhook } from "./infrastructure/webhooks/signature.js";
 
 function dataDir(): string {
   return mkdtempSync(join(tmpdir(), "ddns-bootstrap-"));
@@ -50,7 +52,7 @@ describe("bootstrap", () => {
       expect(entries).toContainEqual(
         expect.objectContaining({
           msg: "database ready",
-          applied: ["1-initial", "2-sync-state-zone"],
+          applied: ["1-initial", "2-sync-state-zone", "3-webhook-queue"],
         }),
       );
       await expect
@@ -131,7 +133,7 @@ describe("bootstrap", () => {
     try {
       expect(second.repositories.settings.get("marker")).toBe("1");
       expect(entries.filter((e) => e.msg === "database ready").map((e) => e["applied"])).toEqual([
-        ["1-initial", "2-sync-state-zone"],
+        ["1-initial", "2-sync-state-zone", "3-webhook-queue"],
         [],
       ]);
       expect(existsSync(join(dir, "backups"))).toBe(false);
@@ -153,6 +155,97 @@ describe("bootstrap", () => {
     await second.close();
 
     expect(backups()).toEqual(["ddns-manager-20261218T090000Z.db"]);
+  });
+
+  it("delivers a signed webhook for an update", async () => {
+    const { logger } = createTestLogger();
+    const received: { headers: IncomingHttpHeaders; body: string }[] = [];
+    const receiver = createHttpServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk: Buffer) => (body += chunk));
+      req.on("end", () => {
+        received.push({ headers: req.headers, body });
+        res.end("thanks");
+      });
+    });
+    await new Promise<void>((resolve) => receiver.listen(0, "127.0.0.1", resolve));
+    const { port } = receiver.address() as AddressInfo;
+    const app = await bootstrap({
+      env: {
+        ...baseEnv(dataDir()),
+        DDNS_BACKUP_KEEP: "0",
+        DDNS_TRUSTED_PROXIES: "127.0.0.1",
+        DDNS_APP_SECRET: "e2e-app-secret-with-at-least-32-characters",
+        DDNS_WEBHOOK_ALLOWED_TARGETS: "127.0.0.1",
+      },
+      logger,
+      dnsProviders: { hetzner: createFakeProvider().provider },
+      passwordHasher: fastHasher,
+    });
+
+    try {
+      const { webhook, secret } = app.webhooks.create({
+        name: "receiver",
+        url: `http://127.0.0.1:${port}/hook`,
+        eventTypes: ["host.ip_changed"],
+      });
+      const domain = app.repositories.domains.create({
+        fqdn: "dyndns.example.com",
+        provider: "hetzner",
+        zone: "example.com",
+        defaultTtl: 60,
+        allowWildcard: false,
+      });
+      app.repositories.hosts.create({
+        domainId: domain.id,
+        hostname: "home",
+        ttl: 60,
+        updateUsername: "home-user",
+        updateSecretHash: await fastHasher.hash("s3cret"),
+      });
+
+      const response = await fetch(
+        `http://127.0.0.1:${app.address.port}/nic/update?hostname=home.dyndns.example.com`,
+        {
+          headers: {
+            authorization: `Basic ${Buffer.from("home-user:s3cret").toString("base64")}`,
+            "x-forwarded-for": "9.9.9.9",
+          },
+        },
+      );
+      expect(await response.text()).toBe("good 9.9.9.9\n");
+
+      await vi.waitFor(() => expect(received).toHaveLength(1));
+      const [message] = received as [{ headers: IncomingHttpHeaders; body: string }];
+      expect(JSON.parse(message.body)).toMatchObject({
+        type: "host.ip_changed",
+        data: { fqdn: "home.dyndns.example.com", ipv4: { old: null, new: "9.9.9.9" } },
+      });
+      expect(
+        verifyWebhook(
+          secret,
+          {
+            id: message.headers["webhook-id"] as string,
+            timestamp: message.headers["webhook-timestamp"] as string,
+            signature: message.headers["webhook-signature"] as string,
+          },
+          message.body,
+          Math.floor(Date.now() / 1000),
+        ),
+      ).toBe(true);
+      await vi.waitFor(() =>
+        expect(app.webhooks.deliveries(webhook.id, 10)).toEqual([
+          expect.objectContaining({
+            status: "delivered",
+            httpStatus: 200,
+            responseExcerpt: "thanks",
+          }),
+        ]),
+      );
+    } finally {
+      await app.close();
+      await new Promise<void>((resolve) => receiver.close(() => resolve()));
+    }
   });
 
   it("only logs DNS changes in dry-run mode", async () => {
@@ -224,6 +317,12 @@ describe("bootstrap", () => {
       expect.objectContaining({
         level: "warn",
         msg: "DDNS_HETZNER_API_TOKEN is not set: domains using Hetzner will not be synced",
+      }),
+    );
+    expect(entries).toContainEqual(
+      expect.objectContaining({
+        level: "warn",
+        msg: "DDNS_APP_SECRET is not set: webhooks cannot be created or delivered",
       }),
     );
     expect(entries).toContainEqual(

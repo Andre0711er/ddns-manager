@@ -85,7 +85,11 @@ describe("migrate", () => {
   it("applies the real migrations to an empty database", () => {
     const db = memory();
 
-    expect(migrate(db, MIGRATIONS, now).map((m) => m.name)).toEqual(["initial", "sync-state-zone"]);
+    expect(migrate(db, MIGRATIONS, now).map((m) => m.name)).toEqual([
+      "initial",
+      "sync-state-zone",
+      "webhook-queue",
+    ]);
     expect(tables(db)).toEqual([
       "audit_log",
       "cnames",
@@ -100,6 +104,7 @@ describe("migrate", () => {
       "update_log",
       "users",
       "webhook_deliveries",
+      "webhook_queue",
       "webhooks",
     ]);
     expect(db.all("PRAGMA foreign_key_check")).toEqual([]);

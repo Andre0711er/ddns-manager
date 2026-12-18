@@ -36,6 +36,8 @@ describe("loadConfig", () => {
       providerMode: "live",
       hetznerApiToken: undefined,
       reconcileIntervalMs: 3_600_000,
+      appSecret: undefined,
+      webhookAllowedTargets: [],
     });
   });
 
@@ -165,6 +167,36 @@ describe("loadConfig", () => {
   ])("rejects %s=%j", (name, value) => {
     expect(configError(() => loadConfig({ [name]: value }, noFiles)).issues).toEqual([
       expect.stringMatching(new RegExp(`^${name}: `)),
+    ]);
+  });
+
+  it("parses the webhook options", () => {
+    const config = loadConfig(
+      {
+        DDNS_APP_SECRET_FILE: "/run/secrets/app_secret",
+        DDNS_WEBHOOK_ALLOWED_TARGETS: "10.0.0.5, fd00::/8",
+      },
+      () => `${"x".repeat(40)}\n`,
+    );
+
+    expect(config.appSecret).toBe("x".repeat(40));
+    expect(config.webhookAllowedTargets.map((cidr) => cidr.text)).toEqual([
+      "10.0.0.5/32",
+      "fd00::/8",
+    ]);
+  });
+
+  it("rejects a short app secret and invalid webhook targets", () => {
+    expect(
+      configError(() =>
+        loadConfig(
+          { DDNS_APP_SECRET: "too-short", DDNS_WEBHOOK_ALLOWED_TARGETS: "n8n.internal" },
+          noFiles,
+        ),
+      ).issues,
+    ).toEqual([
+      "DDNS_APP_SECRET: must have at least 32 characters",
+      'DDNS_WEBHOOK_ALLOWED_TARGETS: "n8n.internal" is not an IP address or CIDR range',
     ]);
   });
 

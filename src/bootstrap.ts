@@ -5,12 +5,16 @@ import {
   type DnsProvider,
   type PasswordHasher,
   systemClock,
+  type WebhookQueueItem,
+  type WebhookSender,
 } from "./application/ports.js";
 import { type UpdateLimits, UpdateService } from "./application/update-service.js";
+import { WebhookService } from "./application/webhook-service.js";
 import { type Environment, loadConfig, type ReadFile } from "./config.js";
 import type { DnsProviderName } from "./domain/entities.js";
 import { createUlidGenerator } from "./domain/ulid.js";
 import { createPasswordHasher } from "./infrastructure/crypto/password.js";
+import { createSecretBox } from "./infrastructure/crypto/secret-box.js";
 import { Database } from "./infrastructure/db/database.js";
 import { createBackupIfDue, runRetention } from "./infrastructure/db/maintenance.js";
 import { MIGRATIONS } from "./infrastructure/db/migrations/index.js";
@@ -19,11 +23,14 @@ import { createRepositories, type Repositories } from "./infrastructure/db/repos
 import { DryRunProvider } from "./infrastructure/dns/dry-run.js";
 import { HetznerCloudProvider } from "./infrastructure/dns/hetzner-cloud.js";
 import { createLogger, type Logger } from "./infrastructure/logging/logger.js";
+import { HttpWebhookSender } from "./infrastructure/webhooks/http-sender.js";
+import { generateWebhookSecret } from "./infrastructure/webhooks/signature.js";
 import { startServer } from "./server.js";
 import { readVersion } from "./version.js";
 import { createApp } from "./web/app.js";
 import { createUpdateRoutes } from "./web/routes/update.js";
 import { OutboxDispatcher } from "./worker/outbox-dispatcher.js";
+import { QueueRunner } from "./worker/queue-runner.js";
 import { type PeriodicJob, schedulePeriodic } from "./worker/scheduler.js";
 
 const HOUR_MS = 3_600_000;
@@ -43,11 +50,14 @@ export interface BootstrapOptions {
   readonly updateLimits?: Partial<UpdateLimits>;
   /** Replaces DNS providers (tests); the others are built from the configuration. */
   readonly dnsProviders?: Partial<Record<DnsProviderName, DnsProvider>>;
+  /** Replaces the HTTP webhook sender (tests). */
+  readonly webhookSender?: WebhookSender;
 }
 
 export interface Application {
   readonly logger: Logger;
   readonly repositories: Repositories;
+  readonly webhooks: WebhookService;
   readonly address: { readonly address: string; readonly port: number };
   /** Stops the jobs, closes the HTTP server and then the database. */
   close(): Promise<void>;
@@ -62,6 +72,7 @@ export async function bootstrap({
   passwordHasher = createPasswordHasher(),
   updateLimits,
   dnsProviders = {},
+  webhookSender,
 }: BootstrapOptions): Promise<Application> {
   const config = loadConfig(env, readFile);
   const log = logger ?? createLogger(config.logLevel);
@@ -70,8 +81,13 @@ export async function bootstrap({
   const db = Database.open(config.databasePath);
   const jobs: PeriodicJob[] = [];
   let dispatcher: OutboxDispatcher | undefined;
+  let webhookRunner: QueueRunner<WebhookQueueItem> | undefined;
   const stopWorkers = async () => {
-    await Promise.all([dispatcher?.stop(), ...jobs.map((job) => job.stop())]);
+    await Promise.all([
+      dispatcher?.stop(),
+      webhookRunner?.stop(),
+      ...jobs.map((job) => job.stop()),
+    ]);
   };
   try {
     const applied = migrate(db, MIGRATIONS, () => clock.now());
@@ -127,9 +143,34 @@ export async function bootstrap({
       newId,
       logger: log,
     });
+    if (config.appSecret === undefined) {
+      log.warn("DDNS_APP_SECRET is not set: webhooks cannot be created or delivered");
+    }
+    const webhooks = new WebhookService({
+      repositories,
+      sender:
+        webhookSender ??
+        new HttpWebhookSender({
+          allowedTargets: config.webhookAllowedTargets,
+          userAgent: `ddns-manager/${readVersion()}`,
+        }),
+      secretBox: config.appSecret === undefined ? null : createSecretBox(config.appSecret),
+      newSecret: () => generateWebhookSecret(),
+      clock,
+      newId,
+      logger: log,
+      onQueued: () => webhookRunner?.notify(),
+    });
+    webhookRunner = new QueueRunner({
+      name: "webhook delivery",
+      fetchDue: (limit) => repositories.webhookQueue.findDue(limit),
+      process: (item, signal) => webhooks.deliverQueued(item, signal),
+      logger: log,
+    });
+    webhookRunner.start();
     dispatcher = new OutboxDispatcher({
       repositories,
-      handlers: [dnsSync.handler()],
+      handlers: [dnsSync.handler(), webhooks.handler()],
       clock,
       logger: log,
     });
@@ -171,6 +212,7 @@ export async function bootstrap({
     return {
       logger: log,
       repositories,
+      webhooks,
       address: server.address,
       // Idempotent: a second call (e.g. a second signal) waits for the first one.
       close: () => {

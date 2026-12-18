@@ -7,10 +7,11 @@ It replaces a [docker-ddns-server](https://github.com/benjaminbear/docker-ddns-s
 - Dual-stack: A and AAAA records per host
 - Real user accounts with sessions, roles and audit log
 - Event-driven sync to Hetzner Cloud DNS, plus signed webhooks on every change
+- Optional two-factor sign-in (TOTP) with recovery codes
+- Import from docker-ddns-server, with clients keeping their credentials
 - Fully unit-tested, with coverage gates enforced in CI
 
-> **Status:** milestones M0–M8 and M9a/M9b are done (foundation, domain core, persistence, update API, DNS sync to Hetzner, webhooks, users and sign-in with optional two-factor sign-in, admin UI, import from docker-ddns-server, deployment, security review, abuse and accessibility tests). Docs and release 1.0 follow.
-> The DynDNS features follow in the next milestones, see the [implementation plan](docs/IMPLEMENTATION_PLAN.md).
+Release notes are in the [changelog](CHANGELOG.md).
 
 ## Quick start
 
@@ -24,12 +25,16 @@ npm run dev
 
 The server listens on port 8080; `GET /healthz` answers `{"status":"ok"}`.
 
-With Docker:
+With Docker, from the released image (amd64):
 
 ```bash
-docker build -t ddns-manager .
-docker run --rm -p 8080:8080 ddns-manager
+docker run -d --name ddns-manager -p 8080:8080 -v ddns-data:/data ghcr.io/andre0711er/ddns-manager:1.0.0
+docker exec ddns-manager node dist/cli/main.js user:create admin --admin
 ```
+
+The second command prints a temporary password for the first sign-in at `http://localhost:8080/login`.
+
+Or build it yourself with `docker build -t ddns-manager .`. A complete deployment behind nginx-proxy, with secrets and BIND, is in [`deploy/srv5`](deploy/srv5) and the [operations guide](docs/OPERATIONS.md).
 
 ## Configuration
 
@@ -45,13 +50,12 @@ All settings are environment variables. Each one can also be read from a file (D
 | `DDNS_LOG_RETENTION_DAYS` | `90` | Days to keep the update log and processed events |
 | `DDNS_BACKUP_DIR` | `data/backups` | Directory for the daily backups |
 | `DDNS_BACKUP_KEEP` | `7` | Number of backups to keep; `0` disables backups |
-
 | `DDNS_TRUSTED_PROXIES` | – | Comma-separated IPs/CIDR ranges of reverse proxies whose `X-Forwarded-For` is trusted, e.g. `172.16.0.0/12` |
 | `DDNS_UPDATE_RESPONSE_STYLE` | `dyndns2` | `dyndns2` (`good <ip>`, `nochg <ip>`) or `legacy` (plain `good`, like the Go original) |
 | `DDNS_ALLOW_QUERY_CREDENTIALS` | `false` | Also accept `username`/`password` query parameters for clients without Basic Auth |
 | `DDNS_PROVIDER_MODE` | `live` | `live` writes to the DNS providers; `dry-run` only logs the changes it would make (shadow operation) |
 | `DDNS_HETZNER_API_TOKEN` | – | Hetzner Cloud API token with write access to the DNS zones; best passed as `DDNS_HETZNER_API_TOKEN_FILE` |
-| `DDNS_APP_SECRET` | – | At least 32 random characters; key for encrypting stored secrets. Required for webhooks; best passed as `DDNS_APP_SECRET_FILE` |
+| `DDNS_APP_SECRET` | – | At least 32 random characters; key for encrypting stored secrets. Required for webhooks and two-factor sign-in; best passed as `DDNS_APP_SECRET_FILE` |
 | `DDNS_WEBHOOK_ALLOWED_TARGETS` | – | Comma-separated IPs/CIDR ranges that webhooks may reach although they are private, or over plain HTTP (e.g. an internal n8n) |
 | `DDNS_SESSION_IDLE_TIMEOUT` | `30m` | A web session ends after this long without a request |
 | `DDNS_SESSION_MAX_AGE` | `12h` | A web session ends this long after the sign-in |
@@ -77,7 +81,7 @@ Address parameters: `myip` (IPv4, IPv6 or both comma-separated), `myipv4`/`ipv4`
 
 ## DNS sync
 
-Every change (a new address from the update API, later also admin changes) is written to an outbox in the same database transaction and pushed to the domain's DNS provider right away. The client gets its `good` as soon as the change is stored; it does not wait for Hetzner.
+Every change (a new address from the update API, a change in the admin UI, an import) is written to an outbox in the same database transaction and pushed to the domain's DNS provider right away. The client gets its `good` as soon as the change is stored; it does not wait for Hetzner.
 
 - **Retries:** after 10 s, 30 s, 2 min, 10 min, 1 h and then every 6 h; a longer `Retry-After` from Hetzner is honored. After 24 h the event is given up and a `sync.failed` event is recorded.
 - **Reconciler:** every `DDNS_RECONCILE_INTERVAL` (and at startup), each zone is read with one list call and compared with the database. Differences are fixed; records that were in sync before and changed anyway are reported as `dns.drift_detected`.
@@ -122,7 +126,17 @@ docker compose run --rm -v "$PWD/ddns.db.copy:/import/ddns.db:ro" ddns-manager \
 
 Endpoints receive the events they subscribe to as signed `POST` requests following the [Standard Webhooks](https://www.standardwebhooks.com) specification, with retries and a delivery log. Private targets and plain HTTP are blocked unless allowed by `DDNS_WEBHOOK_ALLOWED_TARGETS`. Details, payloads and an example receiver: [docs/WEBHOOKS.md](docs/WEBHOOKS.md). Endpoints are managed in the admin UI under Webhooks.
 
-Further variables are added with the milestones that need them; the full list is in the [concept](docs/CONCEPT.md#311-configuration).
+## Command line
+
+The image contains a command line for tasks outside the web UI. In a compose setup: `docker compose exec ddns-manager node dist/cli/main.js <command>`; locally after `npm run build`: `npm run cli -- <command>`.
+
+| Command | Purpose |
+|---|---|
+| `user:create <name> [--email <address>] [--admin]` | Create a user with a temporary password, printed once |
+| `user:reset-password <name>` | Replace a forgotten password with a temporary one |
+| `user:reset-2fa <name>` | Turn off two-factor sign-in for a user who lost their device |
+| `import-legacy <ddns.db> --zone <domain>=<zone>… [--provider hetzner\|dry-run] [--dry-run]` | Import from docker-ddns-server (see above) |
+| `dns:check` | Compare all records with the DNS provider without changing anything |
 
 ## Development
 
@@ -140,10 +154,11 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for conventions.
 ## Documentation
 
 - [Concept](docs/CONCEPT.md) – analysis of the current system, architecture, data model, security, testing strategy
-- [Implementation plan](docs/IMPLEMENTATION_PLAN.md) – milestones, migration and cutover, risks, open decisions
+- [Implementation plan](docs/IMPLEMENTATION_PLAN.md) – milestones, migration and cutover, risks, decisions
 - [Webhooks](docs/WEBHOOKS.md) – events, delivery, signature verification with an example receiver, SSRF protection
 - [Security](docs/SECURITY.md) – review against OWASP ASVS level 2, gaps and decisions, accessibility
 - [Operations](docs/OPERATIONS.md) – deployment on srv5, shadow operation, cutover, rollback, IPv6 at the proxy, backups, secret rotation
+- [Changelog](CHANGELOG.md) – changes per release
 
 ## License
 

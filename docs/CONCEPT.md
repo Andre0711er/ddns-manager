@@ -1,6 +1,7 @@
 # ddns-manager – Concept
 
-> **Status:** draft · **Date:** 2026-12-18
+> **Status:** implemented in 1.0.0 · **Date:** 2026-12-18
+> Where the implementation differs from this concept, the [implementation plan](IMPLEMENTATION_PLAN.md) notes it per milestone; the [README](../README.md) describes the released behavior.
 > Rewrite of the DynDNS management on srv5 in TypeScript with htmx 4.
 > The implementation plan is in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
@@ -86,7 +87,7 @@ flowchart LR
   subgraph APP["ddns-manager (TypeScript, 1 container)"]
     direction TB
     API["Update API (DynDNS2)"] --> SVC["Application services"]
-    UI["Admin UI (Hono JSX + htmx)"] --> SVC
+    UI["Admin UI (server-rendered HTML + htmx)"] --> SVC
     SVC -->|"single transaction"| DB[("SQLite (WAL)<br/>hosts · logs · outbox")]
     DISP["Outbox dispatcher"] --> DB
     REC["Reconciler (hourly)"] --> DB
@@ -103,16 +104,16 @@ flowchart LR
 |---|---|---|
 | Runtime | **Node.js 26 LTS** (development works from Node.js 24) | Already in use on srv5 (`node:lts` = v26) |
 | Language | **TypeScript 7** (native compiler), `strict`, ESM | Type safety across all layers |
-| HTTP | **Hono 5** + `@hono/node-server` 2 | Small, TypeScript-first, JSX for server-side HTML; `app.request()` enables HTTP tests without a network |
-| Views | **Hono JSX** (server-side) | Components instead of string templates, automatic escaping (XSS protection) |
+| HTTP | **Hono 5** + `@hono/node-server` 2 | Small, TypeScript-first; `app.request()` enables HTTP tests without a network |
+| Views | Escaping `html` template tag (server-side) | No build step; every interpolation is escaped unless marked safe (XSS protection) |
 | Frontend | **htmx 4.0.x**, self-hosted and pinned (currently 4.0.2) | Interactivity without an SPA framework; no jQuery/Bootstrap |
 | Database | **SQLite** (WAL) via the built-in **`node:sqlite`**, plain SQL, own migration runner | Fits the data volume, no extra database server, no native add-on (works with `npm ci --ignore-scripts` and on Alpine), versioned migrations with checksums |
 | Validation | **Zod 4** | One schema for env, forms and API parameters |
-| Password hashing | **Argon2id** (`@node-rs/argon2`, prebuilt) | Current standard (OWASP), no node-gyp |
+| Password hashing | **Argon2id** from the built-in `node:crypto` | Current standard (OWASP), no native add-on |
 | Logging | **pino** (JSON to stdout) | Structured, with redaction for secrets |
-| Tests | **Vitest 5** + `@vitest/coverage-v8`, `undici` MockAgent, `fast-check`, Playwright (smoke) | Fast, ESM-native, coverage gates |
+| Tests | **Vitest 5** + `@vitest/coverage-v8`, injected `fetch`, `fast-check`, Playwright with axe (smoke) | Fast, ESM-native, coverage gates |
 | Lint/format | **Biome 2** (TypeScript/JSON only) | One tool for linting and formatting |
-| CI/CD | **GitHub Actions**, images on GHCR, Renovate | Automated quality checks and updates |
+| CI/CD | **GitHub Actions**, images on GHCR, Dependabot | Automated quality checks and updates |
 
 Everything in the repository is in English: code, identifiers, commit messages, documentation and UI texts. UI strings live in one place so that translations (e.g. German) can be added later.
 
@@ -135,17 +136,17 @@ ddns-manager/
 │  │  ├─ host-service.ts
 │  │  ├─ auth-service.ts
 │  │  ├─ webhook-service.ts
-│  │  └─ sync-service.ts
+│  │  └─ dns-sync.ts       # reconcile and compare with the provider
 │  ├─ infrastructure/
 │  │  ├─ db/               # database wrapper, migrations, repositories, maintenance
-│  │  ├─ dns/              # hetzner-cloud.ts, dry-run.ts, (rfc2136.ts)
+│  │  ├─ dns/              # Hetzner Cloud and dry-run providers
 │  │  ├─ webhooks/         # signing (Standard Webhooks), HTTP sender
 │  │  └─ crypto/           # Argon2id, token generator, AES-256-GCM
 │  ├─ web/
 │  │  ├─ app.ts            # Hono app without listen(), hence testable
-│  │  ├─ middleware/       # session, CSRF, rate limit, security headers, real IP
-│  │  ├─ routes/           # update.ts, auth.ts, hosts.ts, webhooks.ts, …
-│  │  └─ views/            # JSX layout, pages, partials
+│  │  ├─ session.ts        # sessions, CSRF; client-ip.ts: real IP behind the proxy
+│  │  ├─ routes/           # update, auth, manage (UI pages), …
+│  │  └─ views/            # html template tag, layout, pages, components
 │  ├─ worker/              # outbox dispatcher, reconciler, log retention
 │  ├─ cli/                 # user:create, import-legacy, …
 │  ├─ config.ts            # Zod schema for environment variables
@@ -417,7 +418,7 @@ Domains, webhooks and users are managed in the UI (database). Environment variab
 - **Security headers:** CSP (`default-src 'self'`, `frame-ancestors 'none'`), `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`. HSTS is set by the proxy.
 - **Secrets** are never logged (pino redaction for `authorization`, `password`, `secret`, `token`); comparisons are constant-time.
 - **Container:** non-root, read-only root file system, only `/data` writable, health check, memory limit as today.
-- **Dependencies:** lockfile, Renovate, `npm audit` in CI, htmx self-hosted at a pinned version.
+- **Dependencies:** lockfile, Dependabot, `npm audit` in CI, htmx self-hosted at a pinned version.
 - **Backups:** daily `VACUUM INTO` into a backup directory, configurable rotation.
 
 ### 3.13 Testing strategy
@@ -430,7 +431,7 @@ The goal "fully tested" is made measurable through coverage gates in CI and back
 | Services | Vitest, in-memory SQLite, fakes for clock/provider/sender | Update flow, outbox, retries/backoff, reconciler, auth, role checks | ≥ 95 % |
 | Adapters | Injected `fetch` with scripted responses; local HTTP/HTTPS servers (no outside network) | Hetzner client: 200/401/404/409/422/429/5xx, timeouts, `Retry-After`; webhook sender (TLS, SSRF blocks, timeouts) and signing (example vector of the Standard Webhooks spec) | ≥ 90 % |
 | HTTP/routes | Hono `app.request()` | Auth, CSRF, status codes, headers (CSP, `Vary`), partial vs. full page, DynDNS responses in both response styles | ≥ 90 % |
-| Views | Render JSX, parse with `linkedom` | Escaping (XSS), ARIA attributes, htmx attributes (e.g. missing `:inherited`) | ≥ 90 % |
+| Views | Render templates, check the HTML | Escaping (XSS), ARIA attributes, htmx attributes (e.g. missing `:inherited`) | ≥ 90 % |
 | Migration | Synthetic Go database as fixture | Import, password hashing, v4/v6 split, idempotency | 100 % |
 | Compatibility | Golden tests | Real request formats from curl, FRITZ!Box, ddclient, inadyn, OpenWRT | all green |
 | E2E smoke | Playwright against the Docker image in CI | Log in → create host → update via curl → status in UI | few, stable tests |

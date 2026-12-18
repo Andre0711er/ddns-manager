@@ -1,6 +1,6 @@
 # ddns-manager – Implementation plan
 
-> **Status:** draft · **Date:** 2026-12-18
+> **Status:** done up to the `v1.0.0` tag · **Date:** 2026-12-18
 > Based on the [concept](CONCEPT.md). The checklists get ticked off during implementation.
 
 ---
@@ -49,7 +49,7 @@ M3 and M6 are independent of each other and can run in parallel.
 - [x] Hono skeleton with `/healthz` and `/readyz`, Zod config with `_FILE` support, pino logger with secret redaction, graceful shutdown; the remaining folders of the layout are created by the milestones that fill them
 - [x] Multi-stage `Dockerfile` (build → slim runtime image, non-root, health check)
 - [x] GitHub Actions: lint → typecheck → tests + coverage → build → Docker build + smoke test; coverage report as artifact; image push to GHCR on `v*` tags
-- [x] Renovate, `README.md`, `CONTRIBUTING.md`
+- [x] Renovate, `README.md`, `CONTRIBUTING.md` (Renovate replaced by Dependabot in M9a/M9c)
 
 ### M1 – Domain core (`src/domain`) ✅
 
@@ -228,7 +228,9 @@ M9 is split: **M9a** (hardening and tests), **M9b** (TOTP two-factor sign-in, de
 - [x] (M9a) Abuse tests for the update API (rate limits, oversized/invalid parameters)
 - [x] (M9a) Accessibility check (axe in Playwright), as part of an end-to-end smoke test in CI
 - [x] (M9b) TOTP 2FA with recovery codes, optional per user
-- [ ] (M9c) Complete the docs, release `v1.0.0`
+- [x] (M9c) Complete the docs: README (released image, command line), changelog, concept brought in line with the implementation, release process in CONTRIBUTING
+- [x] (M9c) Release workflow: tag check, image push only after all tests, GitHub release from the changelog
+- [ ] (M9c) Tag `v1.0.0` on `main` after all milestone pull requests are merged
 
 Notes (M9a):
 
@@ -246,6 +248,14 @@ Notes (M9b):
 - Recovery codes are stored as HMAC-SHA-256 under a key derived from the app secret: about 49 bits per code would be crackable from a plain hash in a leaked database.
 - The TOTP secret is encrypted with the app secret like webhook secrets; without `DDNS_APP_SECRET` the profile page explains that it is not available. A changed app secret locks such users out until a reset (operations guide).
 - Resets: administrators for other users (user page), `user:reset-2fa` for everyone (command line). Administrators turn their own off on the profile page with their password.
+
+
+Notes (M9c):
+
+- `package.json` is at `1.0.0`; the app logs this version at startup and the image label carries it.
+- CI on a `v*` tag first checks that the tag matches `package.json` and that `CHANGELOG.md` has a section for it. The image is pushed only after the unit, end-to-end and accessibility tests have passed, then a GitHub release gets the changelog section as notes.
+- Dependabot (added in M9a) replaces Renovate, which never ran here: Dependabot needs no app installation. `renovate.json` is removed.
+- The concept described Hono JSX, `@node-rs/argon2` and undici's `MockAgent`; the implementation uses an escaping `html` template tag, Argon2id from `node:crypto` and an injected `fetch`. The concept's tables now say so.
 
 ---
 
@@ -335,17 +345,17 @@ The Hetzner token moves from `.env` into a secret file. The BIND image's layout 
 
 ---
 
-## 5. Open decisions
+## 5. Decisions
 
-Each question has a recommendation. Unless decided otherwise, the recommendation is implemented.
+Each question had a recommendation, implemented unless decided otherwise. The last column says where 1.0 stands.
 
-| # | Question | Recommendation |
-|---|---|---|
-| 1 | BIND zone `dyndns.ma-it.net`: remove it or keep maintaining it via RFC 2136? | **Remove it.** It is not delegated, Hetzner is authoritative; internal clients resolve through the forwarders. |
-| 2 | Roles: only `admin`, or also `user` (own hosts)? | **Both** – part of the data model from the start, little extra effort. |
-| 3 | Response format: DynDNS2-compliant (`good <ip>`, `nochg <ip>`) or legacy (`good`)? | **DynDNS2**, unless the curl scripts check for exactly `good`; otherwise `legacy`. |
-| 4 | CSS: custom design system, Pico CSS or Tailwind v4? | **Small custom design system** – no build step, full control. |
-| 5 | TOTP 2FA already in 1.0? | **Yes, optional per user** (M6b). |
-| 6 | Public or private repository? | Determines how many infrastructure details may appear in the docs. |
-| 7 | Which webhook receivers exactly (e.g. n8n, ntfy, Zabbix)? | Clarify, to shape event filters and example payloads accordingly. |
-| 8 | UI language: English only, or English plus a German translation? | **English** as the default; strings are centralized, so German can be added later. |
+| # | Question | Recommendation | In 1.0 |
+|---|---|---|---|
+| 1 | BIND zone `dyndns.ma-it.net`: remove it or keep maintaining it via RFC 2136? | **Remove it.** It is not delegated, Hetzner is authoritative; internal clients resolve through the forwarders. | Removed; no RFC 2136 provider. |
+| 2 | Roles: only `admin`, or also `user` (own hosts)? | **Both** – part of the data model from the start, little extra effort. | Both. |
+| 3 | Response format: DynDNS2-compliant (`good <ip>`, `nochg <ip>`) or legacy (`good`)? | **DynDNS2**, unless the curl scripts check for exactly `good`; otherwise `legacy`. | Both styles, `dyndns2` by default. Before the cutover, check the client scripts and set `DDNS_UPDATE_RESPONSE_STYLE=legacy` if one compares the answer with exactly `good`. |
+| 4 | CSS: custom design system, Pico CSS or Tailwind v4? | **Small custom design system** – no build step, full control. | Custom design system. |
+| 5 | TOTP 2FA already in 1.0? | **Yes, optional per user** (M6b). | Yes, done in M9b. |
+| 6 | Public or private repository? | Determines how many infrastructure details may appear in the docs. | Public. Listen addresses, proxy subnets and the BIND options and zones stay on the server; the repository names only public host names and uses placeholder addresses. |
+| 7 | Which webhook receivers exactly (e.g. n8n, ntfy, Zabbix)? | Clarify, to shape event filters and example payloads accordingly. | Not tied to a receiver: Standard Webhooks with event filters per endpoint and a generic example receiver ([WEBHOOKS.md](WEBHOOKS.md)). Receiver-specific formats can follow when a receiver needs them. |
+| 8 | UI language: English only, or English plus a German translation? | **English** as the default; strings are centralized, so German can be added later. | English. |

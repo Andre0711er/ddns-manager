@@ -10,10 +10,12 @@ export interface ReadinessCheck {
 export interface AppDependencies {
   readonly logger: Logger;
   readonly readinessChecks?: readonly ReadinessCheck[];
+  /** Feature routes mounted at the root, e.g. the update API. */
+  readonly routes?: readonly Hono[];
 }
 
 /** Builds the HTTP application without binding a port, so tests can call `app.request()`. */
-export function createApp({ logger, readinessChecks = [] }: AppDependencies) {
+export function createApp({ logger, readinessChecks = [], routes = [] }: AppDependencies) {
   const app = new Hono();
 
   app.get("/healthz", (c) => c.json({ status: "ok" }));
@@ -32,6 +34,10 @@ export function createApp({ logger, readinessChecks = [] }: AppDependencies) {
       ? c.json({ status: "ok" })
       : c.json({ status: "unavailable", failed }, 503);
   });
+
+  for (const route of routes) {
+    app.route("/", route);
+  }
 
   app.notFound((c) => c.json({ error: "not_found" }, 404));
 

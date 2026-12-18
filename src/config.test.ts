@@ -30,6 +30,9 @@ describe("loadConfig", () => {
       logRetentionDays: 90,
       backupDir: "data/backups",
       backupKeep: 7,
+      trustedProxies: [],
+      updateResponseStyle: "dyndns2",
+      allowQueryCredentials: false,
     });
   });
 
@@ -92,6 +95,45 @@ describe("loadConfig", () => {
     ["DDNS_LOG_RETENTION_DAYS", "0"],
     ["DDNS_BACKUP_KEEP", "-1"],
     ["DDNS_DATABASE_PATH", ""],
+  ])("rejects %s=%j", (name, value) => {
+    expect(configError(() => loadConfig({ [name]: value }, noFiles)).issues).toEqual([
+      expect.stringMatching(new RegExp(`^${name}: `)),
+    ]);
+  });
+
+  it("parses the update API options", () => {
+    const config = loadConfig(
+      {
+        DDNS_TRUSTED_PROXIES: " 172.16.0.0/12, 127.0.0.1 ,,fd00::/8 ",
+        DDNS_UPDATE_RESPONSE_STYLE: "legacy",
+        DDNS_ALLOW_QUERY_CREDENTIALS: "true",
+      },
+      noFiles,
+    );
+
+    expect(config.trustedProxies.map((cidr) => cidr.text)).toEqual([
+      "172.16.0.0/12",
+      "127.0.0.1/32",
+      "fd00::/8",
+    ]);
+    expect(config.updateResponseStyle).toBe("legacy");
+    expect(config.allowQueryCredentials).toBe(true);
+  });
+
+  it("reports every invalid trusted proxy", () => {
+    expect(
+      configError(() =>
+        loadConfig({ DDNS_TRUSTED_PROXIES: "10.0.0.0/8, proxy, 1.2.3.4/40" }, noFiles),
+      ).issues,
+    ).toEqual([
+      'DDNS_TRUSTED_PROXIES: "proxy" is not an IP address or CIDR range',
+      'DDNS_TRUSTED_PROXIES: "1.2.3.4/40" is not an IP address or CIDR range',
+    ]);
+  });
+
+  it.each([
+    ["DDNS_UPDATE_RESPONSE_STYLE", "plain"],
+    ["DDNS_ALLOW_QUERY_CREDENTIALS", "maybe"],
   ])("rejects %s=%j", (name, value) => {
     expect(configError(() => loadConfig({ [name]: value }, noFiles)).issues).toEqual([
       expect.stringMatching(new RegExp(`^${name}: `)),

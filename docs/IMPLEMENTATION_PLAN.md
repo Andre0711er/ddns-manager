@@ -1,0 +1,233 @@
+# ddns-manager – Implementation plan
+
+> **Status:** draft · **Date:** 2026-12-18
+> Based on the [concept](CONCEPT.md). The checklists get ticked off during implementation.
+
+---
+
+## 1. Approach
+
+- **Repository:** `github.com/Andre0711er/ddns-manager` (GPL-3.0). A clean-room rewrite with no code taken from the Go original (MIT); only the behavior of the update API is reproduced.
+- **Branches:** one feature branch and one pull request per milestone (split further if needed). Merge only with green CI, squash merge into `main`.
+- **Commits:** Conventional Commits (`feat:`, `fix:`, `test:`, `docs:` …), used to generate the changelog and SemVer tags.
+- **Releases:** tag `vX.Y.Z` → image `ghcr.io/andre0711er/ddns-manager:X.Y.Z` (amd64 only; srv5 is amd64).
+- **Definition of done per milestone:** features implemented, tests written, coverage gate green, docs updated, Docker image builds.
+
+## 2. Milestones
+
+```mermaid
+flowchart LR
+  M0["M0 Foundation"] --> M1["M1 Domain core"] --> M2["M2 Persistence"]
+  M2 --> M3["M3 Update API"]
+  M2 --> M6["M6 Users & auth"]
+  M3 --> M4["M4 Events & Hetzner"] --> M5["M5 Webhooks"]
+  M5 --> M7["M7 Admin UI"]
+  M6 --> M7
+  M7 --> M8["M8 Migration & deployment"] --> M9["M9 Hardening & release 1.0"]
+```
+
+| # | Milestone | Outcome | Size |
+|---|---|---|---|
+| M0 | Foundation | Runnable skeleton with `/healthz`, green CI, Docker image | S |
+| M1 | Domain core | IP/hostname logic, DynDNS protocol, events, 100 % coverage | M |
+| M2 | Persistence | Schema, migrations, repositories, outbox | M |
+| M3 | Update API | DynDNS2-compatible endpoints incl. dual-stack | M |
+| M4 | Events & Hetzner | Dispatcher, Hetzner provider, reconciler, sync status | L |
+| M5 | Webhooks | Signed webhooks with retries and delivery log | M |
+| M6 | Users & auth | Login, sessions, roles, CSRF, audit log | M |
+| M7 | Admin UI | All pages with htmx 4, design system | L |
+| M8 | Migration & deployment | Import, compose file for srv5, shadow operation, cutover | M |
+| M9 | Hardening & release 1.0 | Security review, accessibility, docs, `v1.0.0` | S |
+
+M3 and M6 are independent of each other and can run in parallel.
+
+### M0 – Foundation
+
+- [ ] `package.json` (ESM, `engines.node >= 26`), `tsconfig.json` (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`)
+- [ ] Biome (lint + format), `.editorconfig`
+- [ ] Vitest with `@vitest/coverage-v8`, thresholds 90 % overall, 100 % for `src/domain/**`
+- [ ] Directory layout as in the concept, Hono skeleton with `/healthz`, Zod config with `_FILE` support
+- [ ] Multi-stage `Dockerfile` (build → slim runtime image, non-root, health check)
+- [ ] GitHub Actions: lint → typecheck → tests + coverage → build → Docker build; coverage report as artifact
+- [ ] Renovate, `README.md`, `CONTRIBUTING.md`
+
+### M1 – Domain core (`src/domain`)
+
+- [ ] `ip.ts`: parse and normalize (RFC 5952), detect family, unwrap IPv4-mapped, classify (private, CGNAT, loopback, link-local, ULA, documentation, multicast)
+- [ ] `hostname.ts`: label/FQDN rules (RFC 1123, 63/253 characters), IDN → punycode, wildcard rules
+- [ ] `dyndns.ts`: parse parameters (`hostname`, `myip` incl. lists, `myipv4`/`ipv4`, `myipv6`/`ipv6`/`ip6`), format responses (`dyndns2` and `legacy` styles)
+- [ ] `records.ts`: desired state per host (A/AAAA/CNAME, TTL, wildcard) and diff against the actual state
+- [ ] `events.ts`: event types, payload schemas (Zod), ULID generation from an injected source
+- [ ] Tests: table-driven + `fast-check`, 100 % coverage
+
+### M2 – Persistence (`src/infrastructure/db`)
+
+- [ ] Drizzle schema for all tables from the concept, generated SQL migrations, automatic migration on startup
+- [ ] SQLite setup: WAL, `foreign_keys=ON`, `busy_timeout`, `auto_vacuum=INCREMENTAL`
+- [ ] Repositories behind ports, transaction helper, outbox writes in the same transaction
+- [ ] Retention job (update log, delivery log, processed events) + `incremental_vacuum`
+- [ ] Backup job (`VACUUM INTO`, rotation)
+- [ ] Test helpers: fresh in-memory database per test, factories for test data
+
+### M3 – Update API
+
+- [ ] Routes `/update`, `/nic/update`, `/v2/update`, `/v3/update`, `/ping`, `/readyz`
+- [ ] Basic Auth against the Argon2id hash; optional query credentials (can be disabled)
+- [ ] Real-IP middleware with `DDNS_TRUSTED_PROXIES`
+- [ ] `UpdateService`: multiple hostnames, dual-stack, change only the families sent, `nochg` detection, private IPs per host
+- [ ] Update log + outbox event `host.ip_changed` in one transaction
+- [ ] Rate limits (per host/IP; backoff after `badauth`) → `abuse`
+- [ ] Compatibility test suite with real request formats (curl, FRITZ!Box, ddclient, inadyn, OpenWRT) in both response styles
+
+### M4 – Event pipeline and Hetzner
+
+- [ ] Outbox dispatcher: immediate processing via signal + interval fallback, backoff schedule, `Retry-After`, give up after 24 h with `sync.failed`
+- [ ] `HetznerCloudProvider`: read rrset, create (`add_records`), set (`set_records`), TTL (`change_ttl`), delete; list per zone; name mapping domain → zone/rr name
+- [ ] `DryRunProvider` and `DDNS_PROVIDER_MODE`
+- [ ] Maintain `sync_state`; reconciler (interval, one list call per zone, fix drift, `dns.drift_detected`)
+- [ ] Tests: MockAgent scenarios for every error case, backoff with a fake clock
+
+### M5 – Webhooks
+
+- [ ] `WebhookService`: manage endpoints, event filters, encrypted secrets (AES-256-GCM)
+- [ ] Signing per Standard Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature`), tested against the official test vectors
+- [ ] Delivery with timeout, retries via the outbox, delivery log, redelivery, test event
+- [ ] SSRF protection (check DNS resolution, private targets only via allowlist)
+- [ ] Example receiver in the docs (signature verification in TypeScript)
+
+### M6 – Users and authentication
+
+- [ ] `users`/`sessions`, login/logout, session rotation, idle and absolute timeout
+- [ ] CSRF middleware (token + `Origin`/`Sec-Fetch-Site`)
+- [ ] Roles `admin`/`user`, authorization enforced in the services (not only in routes)
+- [ ] Bootstrap: CLI `user:create`, initial admin via env/secret, forced password change
+- [ ] Login rate limit, uniform error messages
+- [ ] Audit log
+- [ ] (M6b, optional) TOTP 2FA with recovery codes
+
+### M7 – Admin UI (htmx 4)
+
+- [ ] htmx 4.0.x self-hosted (pinned version, SRI), meta configuration, CSP-compliant
+- [ ] Design system (CSS variables, light/dark, responsive, focus styles), layout, navigation, toasts
+- [ ] Partial vs. full-page rendering via `HX-Request-Type`, `Vary: HX-Request`
+- [ ] Pages: login, dashboard, hosts (list/detail/form), CNAMEs, domains, update log, webhooks, users, audit log, profile, settings
+- [ ] Inline validation (HTTP 422 + form partial), deletion via `hx-delete` with confirmation
+- [ ] Config snippets (curl dual-stack, FRITZ!Box, ddclient, inadyn) with one-time secret display
+- [ ] (M7b, optional) live updates via `hx-sse`
+- [ ] Tests: route and view tests, Playwright smoke, `npx htmx.org@4 upgrade-check` in CI
+
+### M8 – Migration and deployment
+
+- [ ] CLI `import-legacy`: reads the Go database read-only, creates domains (mapping `dyndns.ma-it.net` → Hetzner zone `ma-it.net`), splits `ip` by family, hashes plain-text passwords, carries over CNAMEs and logs; idempotent, with `--dry-run`
+- [ ] Target `docker-compose.yml` for srv5 (see section 3)
+- [ ] BIND as its own container with the existing configuration
+- [ ] IPv6 for `proxy-web`, including passing on the real client address
+- [ ] Operations guide: deployment, backup/restore, rollback, token rotation
+
+### M9 – Hardening and release 1.0
+
+- [ ] Security review against OWASP ASVS (level 2, relevant chapters)
+- [ ] Abuse tests for the update API (rate limits, oversized/invalid parameters)
+- [ ] Accessibility check (axe in Playwright)
+- [ ] Complete the docs, release `v1.0.0`
+
+---
+
+## 3. Migration and cutover on srv5
+
+### 3.1 Target layout of `/opt/docker/dyndns` (sketch)
+
+```yaml
+services:
+  ddns-manager:
+    image: ghcr.io/andre0711er/ddns-manager:1.0.0
+    restart: always
+    mem_limit: 256m
+    read_only: true
+    environment:
+      - DDNS_BASE_URL=https://dyndns.ma-it.net
+      - DDNS_DATABASE_PATH=/data/ddns-manager.db
+      - DDNS_APP_SECRET_FILE=/run/secrets/app_secret
+      - DDNS_HETZNER_API_TOKEN_FILE=/run/secrets/hetzner_token
+      - DDNS_PROVIDER_MODE=live
+      - DDNS_TRUSTED_PROXIES=172.16.0.0/12
+      - VIRTUAL_HOST=dyndns.ma-it.net
+      - VIRTUAL_PORT=8080
+      - LETSENCRYPT_HOST=dyndns.ma-it.net
+    volumes:
+      - ./data:/data
+    secrets: [app_secret, hetzner_token]
+
+  bind:
+    image: internetsystemsconsortium/bind9:9.20
+    restart: always
+    ports: []   # same port 53 bindings as the current "ddns" service
+    volumes:
+      - ./bind/named.conf.options:/etc/bind/named.conf.options:ro
+      - ./bind/named.conf.local:/etc/bind/named.conf.local:ro
+      - ./bind/cache:/var/cache/bind
+
+secrets:
+  app_secret:
+    file: ./secrets/app_secret
+  hetzner_token:
+    file: ./secrets/hetzner_token
+
+networks:
+  default:
+    name: proxy
+    external: true
+```
+
+The Hetzner token moves from `.env` into a secret file. The BIND image's layout (paths, UID) is checked against the concrete image in M8.
+
+### 3.2 Steps
+
+1. **Backup:** archive `/opt/docker/dyndns` (compose file, `.env`, `ddns.db`, `bind-data`) and export the Hetzner zone `ma-it.net`.
+2. **Test BIND first:** start the new BIND container on an alternate port and verify that the internal zones (`*.ma-it.lan`, reverse zones) transfer and that recursion from the internal networks works. The zone `dyndns.ma-it.net` is not carried over (see decision 1).
+3. **Shadow operation:** run `ddns-manager` under a temporary vhost (e.g. `dyndns-next.ma-it.net`), import a copy of the legacy database, `DDNS_PROVIDER_MODE=dry-run`. The reconciler only reads from Hetzner and shows whether the name mapping matches the existing records exactly.
+4. **Pilot:** create a test host `test.dyndns.ma-it.net` in live mode and verify updates over IPv4 and IPv6 as well as webhooks to a test receiver.
+5. **Cutover** (maintenance window of about 15 min):
+   1. Stop `ddns`, `application` and `application-builder` (do not remove them)
+   2. Start `bind` with the production port 53 bindings, test the internal resolver
+   3. Final import (current IPs), switch `VIRTUAL_HOST` to `dyndns.ma-it.net`, `DDNS_PROVIDER_MODE=live`
+   4. Trigger the reconciler manually, trigger one update per site, watch the logs
+6. **Observation** (1–2 weeks): old containers, images and database stay in place.
+   **Rollback:** stop the new services and start the old compose file. The old middleware then reconciles Hetzner with the old database state again; the next client update corrects any differences.
+7. **Cleanup:** remove the old services, the middleware directory and build images; archive the backup.
+
+### 3.3 Clients
+
+- **Existing curl scripts keep working unchanged** (same URL, same credentials). Check beforehand whether they test for the exact text `good` (see decision 3).
+- **Enable IPv6:** add a second call with `curl -6`, or send `myipv6=` (examples in the concept, section 3.6). This requires `proxy-web` to be reachable over IPv6.
+
+---
+
+## 4. Risks
+
+| Risk | Mitigation |
+|---|---|
+| An incompatible response format breaks client scripts | `legacy` response style, compatibility test suite, pilot with a test host |
+| A wrong name mapping overwrites unrelated records in `ma-it.net` | Explicit zone configuration, dry-run shadow operation, provider only writes rrsets of managed hosts |
+| Hetzner API limits or changes | Event-driven instead of polling, one list call per zone, backoff, adapter isolated and tested |
+| Splitting out BIND disrupts internal DNS/VPN | Test on an alternate port first, rollback path, maintenance window |
+| IPv6 at the proxy yields wrong client addresses | Verify the Docker IPv6 setup separately in M8; until then, IPv6 via `myipv6` |
+| htmx 4 is young (4.0.x, npm tag `next`) | Pin the version, self-host, `upgrade-check` in CI, use documented features only |
+| Data loss | Outbox, WAL, daily backup, restore tested as part of the operations guide |
+
+---
+
+## 5. Open decisions
+
+Each question has a recommendation. Unless decided otherwise, the recommendation is implemented.
+
+| # | Question | Recommendation |
+|---|---|---|
+| 1 | BIND zone `dyndns.ma-it.net`: remove it or keep maintaining it via RFC 2136? | **Remove it.** It is not delegated, Hetzner is authoritative; internal clients resolve through the forwarders. |
+| 2 | Roles: only `admin`, or also `user` (own hosts)? | **Both** – part of the data model from the start, little extra effort. |
+| 3 | Response format: DynDNS2-compliant (`good <ip>`, `nochg <ip>`) or legacy (`good`)? | **DynDNS2**, unless the curl scripts check for exactly `good`; otherwise `legacy`. |
+| 4 | CSS: custom design system, Pico CSS or Tailwind v4? | **Small custom design system** – no build step, full control. |
+| 5 | TOTP 2FA already in 1.0? | **Yes, optional per user** (M6b). |
+| 6 | Public or private repository? | Determines how many infrastructure details may appear in the docs. |
+| 7 | Which webhook receivers exactly (e.g. n8n, ntfy, Zabbix)? | Clarify, to shape event filters and example payloads accordingly. |
+| 8 | UI language: English only, or English plus a German translation? | **English** as the default; strings are centralized, so German can be added later. |

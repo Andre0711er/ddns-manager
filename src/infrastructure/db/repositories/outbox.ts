@@ -26,9 +26,14 @@ function toEntry(row: SqlRow): OutboxEntry | { readonly corrupt: string } {
 }
 
 export class SqliteOutboxRepository implements OutboxRepository {
+  /**
+   * @param onAppended called after every append, e.g. to wake the dispatcher.
+   *   It runs inside the caller's transaction, so it must only schedule work.
+   */
   constructor(
     private readonly db: Database,
     private readonly clock: Clock,
+    private readonly onAppended: () => void = () => {},
   ) {}
 
   append(event: AnyDomainEvent): void {
@@ -38,6 +43,7 @@ export class SqliteOutboxRepository implements OutboxRepository {
        VALUES (:id, :type, :payload, :now, :now)`,
       { id: event.id, type: event.type, payload: JSON.stringify(event), now },
     );
+    this.onAppended();
   }
 
   /**
@@ -76,6 +82,14 @@ export class SqliteOutboxRepository implements OutboxRepository {
       `UPDATE outbox_events SET attempts = attempts + 1, last_error = :error, next_attempt_at = :next
        WHERE id = :id`,
       { id: eventId, error, next: nextAttemptAt },
+    );
+  }
+
+  markGivenUp(eventId: string, error: string): void {
+    this.db.run(
+      `UPDATE outbox_events SET attempts = attempts + 1, processed_at = :now, last_error = :error
+       WHERE id = :id`,
+      { id: eventId, error, now: isoNow(this.clock) },
     );
   }
 

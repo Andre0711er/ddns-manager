@@ -14,7 +14,7 @@ import type {
 } from "../domain/entities.js";
 import type { AnyDomainEvent } from "../domain/events.js";
 import type { IpAddress } from "../domain/ip.js";
-import type { RecordType } from "../domain/records.js";
+import type { RecordSet, RecordType } from "../domain/records.js";
 
 export interface Clock {
   /** Milliseconds since the epoch. */
@@ -22,6 +22,12 @@ export interface Clock {
 }
 
 export const systemClock: Clock = { now: () => Date.now() };
+
+/** The part of the logger the services use (pino's logger fits). */
+export interface ServiceLogger {
+  info(details: object, message: string): void;
+  warn(details: object, message: string): void;
+}
 
 /** Runs `fn` atomically: all repository changes inside commit together or not at all. */
 export interface TransactionRunner {
@@ -113,6 +119,7 @@ export interface CnameRepository {
   /** @throws DuplicateError for a taken name, MissingReferenceError for an unknown domain or target. */
   create(cname: NewCname): Cname;
   findById(id: number): Cname | null;
+  findByFqdn(fqdn: string): Cname | null;
   list(): Cname[];
   listByTarget(hostId: number): Cname[];
   delete(id: number): boolean;
@@ -147,6 +154,8 @@ export interface OutboxRepository {
   findDue(limit: number): OutboxEntry[];
   markProcessed(eventId: string): void;
   markFailed(eventId: string, error: string, nextAttemptAt: string): void;
+  /** Stops retrying: marks the event processed and keeps the reason in `last_error`. */
+  markGivenUp(eventId: string, error: string): void;
   /** Deletes processed events older than `cutoff` (ISO); returns the number deleted. */
   deleteProcessedBefore(cutoff: string): number;
 }
@@ -161,14 +170,54 @@ export interface RecordKey {
 
 export interface SyncStateRepository {
   /**
-   * Records what the provider should have. Only a changed value resets the
-   * status (and clears a previous error); setting the same value again changes nothing.
+   * Records what the provider should have in `zone`. Only a changed value resets
+   * the status (and clears a previous error); setting the same value again changes nothing.
    */
-  setDesired(key: RecordKey, desiredValue: string | null): void;
+  setDesired(key: RecordKey, zone: string, desiredValue: string | null): void;
   markSynced(key: RecordKey, syncedValue: string | null): void;
   markFailed(key: RecordKey, error: string): void;
+  /** Deletes the row once the record set is neither wanted nor present; returns whether it did. */
+  forget(key: RecordKey): boolean;
   find(key: RecordKey): SyncState | null;
   listByStatus(status: SyncStatus): SyncState[];
+  /** All providers' rows for one record name. */
+  listByName(recordName: string): SyncState[];
+  listByZone(provider: DnsProviderName, zone: string): SyncState[];
+  /** Zones that have rows for `provider`. */
+  listZones(provider: DnsProviderName): string[];
+}
+
+// --- event handling ------------------------------------------------------------
+
+/** Something that reacts to outbox events, e.g. DNS sync or webhook delivery. */
+export interface EventHandler {
+  /** Short name for logs and error messages. */
+  readonly name: string;
+  /** Must be idempotent: a failed event is handled again, by every handler. */
+  handle(event: AnyDomainEvent, signal: AbortSignal): Promise<void>;
+  /** Events to record when the dispatcher gives up on `event` after this handler kept failing. */
+  giveUp?(event: AnyDomainEvent, error: unknown, attempts: number): AnyDomainEvent[];
+}
+
+// --- DNS providers -------------------------------------------------------------
+
+/**
+ * A DNS hosting API. Names are FQDNs without a trailing dot; the provider
+ * translates them into its own notation. Implementations throw `ProviderError`.
+ */
+export interface DnsProvider {
+  /**
+   * `false` if `list` only knows what this process wrote (dry run). The
+   * reconciler still brings such a provider in line but reports no drift,
+   * because after a restart everything would look missing. Default `true`.
+   */
+  readonly persistent?: boolean;
+  /** The A, AAAA and CNAME record sets in `zone`. */
+  list(zone: string, signal?: AbortSignal): Promise<RecordSet[]>;
+  /** Creates the record set or replaces its values and TTL. */
+  upsert(zone: string, recordSet: RecordSet, signal?: AbortSignal): Promise<void>;
+  /** Deletes the record set; succeeds if it does not exist. */
+  remove(zone: string, name: string, type: RecordType, signal?: AbortSignal): Promise<void>;
 }
 
 // --- settings ------------------------------------------------------------------

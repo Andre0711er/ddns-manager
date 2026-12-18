@@ -28,14 +28,23 @@ export interface Repositories extends TransactionRunner {
   readonly settings: SettingsRepository;
 }
 
-export function createRepositories(db: Database, clock: Clock): Repositories {
+export interface RepositoryOptions {
+  /** Called whenever an event is appended to the outbox (inside the transaction). */
+  readonly onEventAppended?: () => void;
+}
+
+export function createRepositories(
+  db: Database,
+  clock: Clock,
+  options: RepositoryOptions = {},
+): Repositories {
   return {
     transaction: (fn) => db.transaction(fn),
     domains: new SqliteDomainRepository(db, clock),
     hosts: new SqliteHostRepository(db, clock),
     cnames: new SqliteCnameRepository(db, clock),
     updateLog: new SqliteUpdateLogRepository(db, clock),
-    outbox: new SqliteOutboxRepository(db, clock),
+    outbox: new SqliteOutboxRepository(db, clock, options.onEventAppended),
     syncState: new SqliteSyncStateRepository(db, clock),
     settings: new SqliteSettingsRepository(db),
   };

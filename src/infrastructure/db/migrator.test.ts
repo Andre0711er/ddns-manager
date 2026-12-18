@@ -85,7 +85,7 @@ describe("migrate", () => {
   it("applies the real migrations to an empty database", () => {
     const db = memory();
 
-    expect(migrate(db, MIGRATIONS, now).map((m) => m.name)).toEqual(["initial"]);
+    expect(migrate(db, MIGRATIONS, now).map((m) => m.name)).toEqual(["initial", "sync-state-zone"]);
     expect(tables(db)).toEqual([
       "audit_log",
       "cnames",

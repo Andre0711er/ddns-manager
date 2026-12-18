@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { type IpAddress, parseIp } from "./ip.js";
 import {
   cnameRecordSets,
+  describeRecordSet,
   diffRecordSets,
   type HostRecordState,
   hostRecordSets,
@@ -10,6 +11,7 @@ import {
   MAX_TTL,
   MIN_TTL,
   type RecordSet,
+  wildcardName,
 } from "./records.js";
 
 function ip(text: string): IpAddress {
@@ -105,6 +107,34 @@ describe("cnameRecordSets", () => {
         wildcard: true,
       }).map((set) => set.name),
     ).toEqual(["www.example.com", "*.www.example.com"]);
+  });
+});
+
+describe("describeRecordSet", () => {
+  it("lists the values in sorted order with the TTL", () => {
+    expect(describeRecordSet({ ttl: 60, values: ["203.0.113.9", "203.0.113.7"] })).toBe(
+      "203.0.113.7 203.0.113.9 (ttl 60)",
+    );
+  });
+
+  it("gives equal text exactly for equal content", () => {
+    fc.assert(
+      fc.property(
+        fc.uniqueArray(fc.ipV4(), { minLength: 1, maxLength: 4 }),
+        fc.integer({ min: MIN_TTL, max: MAX_TTL }),
+        (values, ttl) => {
+          const reversed = describeRecordSet({ ttl, values: [...values].reverse() });
+          expect(describeRecordSet({ ttl, values })).toBe(reversed);
+          expect(describeRecordSet({ ttl: ttl + 1, values })).not.toBe(reversed);
+        },
+      ),
+    );
+  });
+});
+
+describe("wildcardName", () => {
+  it("prefixes the name with a wildcard label", () => {
+    expect(wildcardName("home.example.com")).toBe("*.home.example.com");
   });
 });
 

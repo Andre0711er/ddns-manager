@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createTestDatabase } from "../../../../test/helpers/database.js";
 import { createEvent } from "../../../domain/events.js";
 import { createUlidGenerator } from "../../../domain/ulid.js";
-import { PARKED_UNTIL } from "./outbox.js";
+import { PARKED_UNTIL, SqliteOutboxRepository } from "./outbox.js";
 
 function setup() {
   const test = createTestDatabase();
@@ -75,6 +75,34 @@ describe("SqliteOutboxRepository", () => {
       last_error: null,
       attempts: 1,
     });
+  });
+
+  it("keeps the reason when an event is given up", () => {
+    const { repositories, db, event, clock } = setup();
+    const e = event("x");
+    repositories.outbox.append(e);
+    repositories.outbox.markFailed(e.id, "boom", "2026-12-18T09:00:00.000Z");
+    clock.advance(1000);
+
+    repositories.outbox.markGivenUp(e.id, "gave up after 2 attempts: boom");
+
+    expect(repositories.outbox.findDue(10)).toEqual([]);
+    expect(db.get("SELECT processed_at, last_error, attempts FROM outbox_events")).toEqual({
+      processed_at: "2026-12-18T09:00:01.000Z",
+      last_error: "gave up after 2 attempts: boom",
+      attempts: 2,
+    });
+  });
+
+  it("calls the append callback after every append", () => {
+    const { db, clock, event } = setup();
+    const appended: string[] = [];
+    const outbox = new SqliteOutboxRepository(db, clock, () => appended.push("appended"));
+
+    outbox.append(event("a"));
+    outbox.append(event("b"));
+
+    expect(appended).toEqual(["appended", "appended"]);
   });
 
   it("deletes only processed events older than the cutoff", () => {

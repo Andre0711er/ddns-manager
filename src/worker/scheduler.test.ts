@@ -77,6 +77,41 @@ describe("schedulePeriodic", () => {
     job.stop();
   });
 
+  it("aborts a run in progress on stop and waits for it to end", async () => {
+    const { logger, entries } = createTestLogger();
+    let seen: AbortSignal | undefined;
+    const run = vi.fn(
+      (signal: AbortSignal) =>
+        new Promise<void>((_resolve, reject) => {
+          seen = signal;
+          signal.addEventListener("abort", () => reject(signal.reason));
+        }),
+    );
+    const job = schedulePeriodic({ name: "reconcile", intervalMs: 1000, run, logger });
+    await vi.advanceTimersByTimeAsync(0);
+
+    await job.stop();
+
+    expect(seen?.aborted).toBe(true);
+    expect(entries).toContainEqual(
+      expect.objectContaining({ level: "debug", job: "reconcile", msg: "job aborted" }),
+    );
+    expect(entries.filter((e) => e.level === "error")).toEqual([]);
+  });
+
+  it("stops at once when no run is in progress", async () => {
+    const { logger } = createTestLogger();
+    const job = schedulePeriodic({
+      name: "idle",
+      intervalMs: 1000,
+      run: () => undefined,
+      logger,
+      runImmediately: false,
+    });
+
+    await expect(job.stop()).resolves.toBeUndefined();
+  });
+
   it("does not keep the process alive", () => {
     const { logger } = createTestLogger();
     const unref = vi.fn();

@@ -39,6 +39,8 @@ describe("SqliteCnameRepository", () => {
     });
     expect(repositories.cnames.findById(www.id)).toEqual(www);
     expect(repositories.cnames.findById(99)).toBeNull();
+    expect(repositories.cnames.findByFqdn("www.dyndns.example.com")).toEqual(www);
+    expect(repositories.cnames.findByFqdn("home.dyndns.example.com")).toBeNull();
     expect(repositories.cnames.list().map((c) => c.hostname)).toEqual(["blog", "mail", "www"]);
     expect(repositories.cnames.listByTarget(host.id)).toEqual([blog, www]);
 

@@ -1,0 +1,361 @@
+import { describe, expect, it, vi } from "vitest";
+import { createTestDatabase, ip } from "../../test/helpers/database.js";
+import { fastHasher } from "../../test/helpers/hasher.js";
+import { createTestLogger } from "../../test/helpers/logger.js";
+import { tokenService } from "../infrastructure/crypto/tokens.js";
+import { SYSTEM } from "./actor.js";
+import {
+  type Authenticated,
+  AuthService,
+  actorOf,
+  type LoginLimits,
+  TOUCH_INTERVAL_MS,
+} from "./auth-service.js";
+import { ValidationError } from "./errors.js";
+
+const PASSWORD = "correct horse battery staple";
+const MINUTE = 60_000;
+
+async function setup(limits: Partial<LoginLimits> = {}) {
+  const test = createTestDatabase();
+  const { logger, entries } = createTestLogger();
+  const hasher = { ...fastHasher, verifyDummy: vi.fn(fastHasher.verifyDummy) };
+  const auth = new AuthService({
+    repositories: test.repositories,
+    passwordHasher: hasher,
+    tokens: tokenService,
+    clock: test.clock,
+    logger,
+    sessions: { idleTimeoutMs: 30 * MINUTE, maxAgeMs: 12 * 60 * MINUTE },
+    limits,
+  });
+  const user = test.repositories.users.create({
+    username: "admin",
+    email: "admin@example.com",
+    passwordHash: await fastHasher.hash(PASSWORD),
+    role: "admin",
+    mustChangePassword: false,
+  });
+  const login = (login: string, password = PASSWORD, from = "9.9.9.9") =>
+    auth.login({ login, password, ip: ip(from), userAgent: "Firefox" });
+  const signIn = async (): Promise<Authenticated & { token: string }> => {
+    const result = await login("admin");
+    if (!result.ok) throw new Error("login failed");
+    return { user: result.user, session: result.session, token: result.token };
+  };
+  return { ...test, auth, user, login, signIn, entries, hasher };
+}
+
+describe("AuthService.login", () => {
+  it("opens a session for the username or email and records the login", async () => {
+    const { login, repositories, user, entries } = await setup();
+
+    const result = await login("Admin@Example.com");
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.token).toMatch(/^[\w-]{43}$/);
+    expect(result.session).toMatchObject({
+      idHash: tokenService.hash(result.token),
+      userId: user.id,
+      createdAt: "2026-12-18T09:00:00.000Z",
+      expiresAt: "2026-12-18T21:00:00.000Z",
+      ip: "9.9.9.9",
+      userAgent: "Firefox",
+    });
+    expect(result.session.csrfToken).toMatch(/^[\w-]{43}$/);
+    expect(result.user.lastLoginAt).toBe("2026-12-18T09:00:00.000Z");
+    expect(repositories.auditLog.list({ limit: 1 })).toEqual([
+      expect.objectContaining({ action: "auth.login", userId: user.id, ip: "9.9.9.9" }),
+    ]);
+    expect(entries).toContainEqual(expect.objectContaining({ msg: "login", userId: user.id }));
+  });
+
+  it("starts a new session on every login", async () => {
+    const { login } = await setup();
+    const first = await login("admin");
+    const second = await login("admin");
+
+    expect(first.ok && second.ok && first.token !== second.token).toBe(true);
+  });
+
+  it("fails the same way for a wrong password, an unknown and a disabled user", async () => {
+    const { login, repositories, user, hasher, entries } = await setup();
+
+    expect(await login("admin", "wrong password!")).toEqual({ ok: false, reason: "invalid" });
+    expect(await login("nobody")).toEqual({ ok: false, reason: "invalid" });
+    expect(await login("   ")).toEqual({ ok: false, reason: "invalid" });
+    repositories.users.update(user.id, { disabledAt: "2026-12-18T08:00:00.000Z" });
+    expect(await login("admin")).toEqual({ ok: false, reason: "invalid" });
+
+    expect(hasher.verifyDummy).toHaveBeenCalledTimes(3);
+    expect(entries.filter((e) => e.msg === "login failed")).toHaveLength(4);
+    expect(repositories.sessions.listByUser(user.id)).toEqual([]);
+  });
+
+  it("limits failed logins per address and per account", async () => {
+    const { login, clock, entries } = await setup({
+      addressFailures: { limit: 2, windowMs: 15 * MINUTE },
+      accountFailures: { limit: 3, windowMs: 15 * MINUTE },
+    });
+
+    await login("admin", "wrong 1", "9.9.9.9");
+    await login("admin", "wrong 2", "9.9.9.9");
+    expect(await login("admin", PASSWORD, "9.9.9.9")).toEqual({
+      ok: false,
+      reason: "rate_limited",
+      retryAfterMs: 15 * MINUTE,
+    });
+
+    await login("admin", "wrong 3", "1.1.1.1");
+    expect(await login("ADMIN", PASSWORD, "1.0.0.1")).toMatchObject({ reason: "rate_limited" });
+    await login("admin", PASSWORD, "1.0.0.1");
+    expect(entries.filter((e) => e.msg === "login rate limit reached")).toHaveLength(2);
+
+    clock.advance(15 * MINUTE);
+    expect((await login("admin", PASSWORD, "9.9.9.9")).ok).toBe(true);
+  });
+
+  it("keeps the owner's known addresses usable while the account is under attack", async () => {
+    const { login } = await setup({ accountFailures: { limit: 3, windowMs: 15 * MINUTE } });
+    expect((await login("admin", PASSWORD, "9.9.9.9")).ok).toBe(true);
+
+    for (const attacker of ["1.1.1.1", "1.0.0.1", "149.112.112.112"]) {
+      await login("admin", "guess", attacker);
+    }
+
+    expect((await login("admin", PASSWORD, "9.9.9.9")).ok).toBe(true);
+    expect(await login("admin", PASSWORD, "8.8.8.8")).toMatchObject({ reason: "rate_limited" });
+    expect(await login("admin@example.com", PASSWORD, "8.8.4.4")).toMatchObject({
+      reason: "rate_limited",
+    });
+  });
+
+  it("counts username and email of one account together", async () => {
+    const { login } = await setup({ accountFailures: { limit: 2, windowMs: 15 * MINUTE } });
+
+    await login("admin", "guess", "1.1.1.1");
+    await login("ADMIN@example.com", "guess", "1.0.0.1");
+
+    expect(await login("admin", PASSWORD, "8.8.8.8")).toMatchObject({ reason: "rate_limited" });
+  });
+
+  it("remembers a bounded number of addresses per account", async () => {
+    const { login } = await setup({ accountFailures: { limit: 1, windowMs: 15 * MINUTE } });
+    expect((await login("admin", PASSWORD, "10.0.0.0")).ok).toBe(true);
+    for (let i = 1; i <= 16; i++) {
+      expect((await login("admin", PASSWORD, `10.0.0.${i}`)).ok).toBe(true);
+    }
+    expect((await login("admin", PASSWORD, "10.0.0.16")).ok).toBe(true);
+
+    await login("admin", "guess", "1.1.1.1");
+
+    expect(await login("admin", PASSWORD, "10.0.0.0")).toMatchObject({ reason: "rate_limited" });
+    expect((await login("admin", PASSWORD, "10.0.0.1")).ok).toBe(true);
+  });
+
+  it("works without a client address", async () => {
+    const { auth } = await setup();
+
+    const result = await auth.login({
+      login: "admin",
+      password: PASSWORD,
+      ip: null,
+      userAgent: null,
+    });
+
+    expect(result.ok && result.session.ip === null).toBe(true);
+  });
+
+  it("logs failures and limits without a client address", async () => {
+    const { auth, entries } = await setup({ addressFailures: { limit: 1, windowMs: MINUTE } });
+    const attempt = { login: "admin", password: "wrong", ip: null, userAgent: null };
+
+    await auth.login(attempt);
+    expect(await auth.login(attempt)).toMatchObject({ reason: "rate_limited" });
+
+    expect(entries).toContainEqual(expect.objectContaining({ msg: "login failed", ip: null }));
+    expect(entries).toContainEqual(
+      expect.objectContaining({ msg: "login rate limit reached", ip: null }),
+    );
+  });
+});
+
+describe("AuthService.authenticate", () => {
+  it("finds the session of a token and keeps it alive at most once a minute", async () => {
+    const { auth, signIn, clock, repositories } = await setup();
+    const { token, session } = await signIn();
+
+    expect(auth.authenticate(token)).toMatchObject({ session: { idHash: session.idHash } });
+    clock.advance(TOUCH_INTERVAL_MS - 1);
+    auth.authenticate(token);
+    expect(repositories.sessions.findByIdHash(session.idHash)?.lastSeenAt).toBe(session.lastSeenAt);
+    clock.advance(1);
+    auth.authenticate(token);
+    expect(repositories.sessions.findByIdHash(session.idHash)?.lastSeenAt).toBe(
+      "2026-12-18T09:01:00.000Z",
+    );
+  });
+
+  it("returns null for missing or unknown tokens", async () => {
+    const { auth } = await setup();
+
+    expect(auth.authenticate(undefined)).toBeNull();
+    expect(auth.authenticate("")).toBeNull();
+    expect(auth.authenticate("unknown")).toBeNull();
+  });
+
+  it("ends idle sessions", async () => {
+    const { auth, signIn, clock, repositories } = await setup();
+    const { token, session } = await signIn();
+
+    clock.advance(30 * MINUTE);
+    expect(auth.authenticate(token)).not.toBeNull();
+    clock.advance(30 * MINUTE + 1);
+    expect(auth.authenticate(token)).toBeNull();
+    expect(repositories.sessions.findByIdHash(session.idHash)).toBeNull();
+  });
+
+  it("ends sessions at their absolute end, however active", async () => {
+    const { auth, signIn, clock } = await setup();
+    const { token } = await signIn();
+
+    for (let i = 0; i < 30; i++) {
+      clock.advance(29 * MINUTE);
+      if (auth.authenticate(token) === null) break;
+    }
+
+    expect(clock.now()).toBe(Date.parse("2026-12-18T21:05:00.000Z"));
+    expect(auth.authenticate(token)).toBeNull();
+  });
+
+  it("ends the sessions of disabled and deleted users", async () => {
+    const { auth, signIn, repositories, user } = await setup();
+    const first = await signIn();
+    repositories.users.update(user.id, { disabledAt: "2026-12-18T09:00:00.000Z" });
+    expect(auth.authenticate(first.token)).toBeNull();
+
+    repositories.users.update(user.id, { disabledAt: null });
+    const second = await signIn();
+    repositories.users.delete(user.id);
+    expect(auth.authenticate(second.token)).toBeNull();
+  });
+});
+
+describe("AuthService.logout and sessions", () => {
+  it("ends the session and records it", async () => {
+    const { auth, signIn, repositories } = await setup();
+    const signedIn = await signIn();
+
+    auth.logout(signedIn.token, actorOf(signedIn, ip("9.9.9.9")));
+    auth.logout(signedIn.token, SYSTEM);
+    auth.logout(undefined, SYSTEM);
+    auth.logout("", SYSTEM);
+
+    expect(auth.authenticate(signedIn.token)).toBeNull();
+    expect(repositories.auditLog.list({ limit: 1 })[0]).toMatchObject({ action: "auth.logout" });
+  });
+
+  it("lists and revokes only the user's own sessions", async () => {
+    const { auth, signIn, repositories, user } = await setup();
+    const first = await signIn();
+    const second = await signIn();
+    const stranger = repositories.users.create({
+      username: "stranger",
+      email: null,
+      passwordHash: "$x",
+      role: "user",
+      mustChangePassword: false,
+    });
+    const foreign = repositories.sessions.create({
+      idHash: "foreign",
+      userId: stranger.id,
+      csrfToken: "c",
+      expiresAt: "2026-12-19T00:00:00.000Z",
+      ip: null,
+      userAgent: null,
+    });
+
+    expect(auth.sessionsOf(first).map((s) => s.userId)).toEqual([user.id, user.id]);
+    expect(auth.revokeSession(first, foreign.idHash, null)).toBe(false);
+    expect(auth.revokeSession(first, "missing", null)).toBe(false);
+    expect(auth.revokeSession(first, second.session.idHash, null)).toBe(true);
+    expect(auth.authenticate(second.token)).toBeNull();
+    expect(repositories.auditLog.list({ limit: 1 })[0]).toMatchObject({
+      action: "auth.session_revoked",
+    });
+  });
+
+  it("purges sessions that have ended", async () => {
+    const { auth, signIn, clock } = await setup();
+    await signIn();
+    clock.advance(10 * MINUTE);
+    await signIn();
+    clock.advance(25 * MINUTE);
+
+    expect(auth.purgeExpiredSessions()).toBe(1);
+  });
+});
+
+describe("AuthService.changePassword", () => {
+  it("sets the new password, clears a forced change and ends other sessions", async () => {
+    const { auth, signIn, repositories, user, login } = await setup();
+    repositories.users.update(user.id, { mustChangePassword: true });
+    const other = await signIn();
+    const current = await signIn();
+
+    await auth.changePassword(current, PASSWORD, "a much better passphrase", ip("9.9.9.9"));
+
+    expect(repositories.users.findById(user.id)?.mustChangePassword).toBe(false);
+    expect(auth.authenticate(other.token)).toBeNull();
+    expect(auth.authenticate(current.token)).not.toBeNull();
+    expect((await login("admin", "a much better passphrase")).ok).toBe(true);
+    expect((await login("admin", PASSWORD)).ok).toBe(false);
+    expect(repositories.auditLog.list({ limit: 10 }).map((e) => e.action)).toContain(
+      "user.password_changed",
+    );
+  });
+
+  it.each([
+    ["wrong current password", "nope", "a much better passphrase", "the current password is wrong"],
+    ["the same password", PASSWORD, PASSWORD, "the new password must differ from the current one"],
+    ["a short password", PASSWORD, "short", "the password must have at least 12 characters"],
+  ])("rejects %s", async (_, current, next, message) => {
+    const { auth, signIn } = await setup();
+    const signedIn = await signIn();
+
+    await expect(auth.changePassword(signedIn, current, next, null)).rejects.toThrow(
+      new ValidationError(message),
+    );
+  });
+
+  it("limits wrong current passwords", async () => {
+    const { auth, signIn } = await setup({ accountFailures: { limit: 2, windowMs: 15 * MINUTE } });
+    const signedIn = await signIn();
+
+    for (const attempt of ["one", "two"]) {
+      await expect(
+        auth.changePassword(signedIn, attempt, "a much better passphrase", null),
+      ).rejects.toThrow("the current password is wrong");
+    }
+    await expect(
+      auth.changePassword(signedIn, PASSWORD, "a much better passphrase", null),
+    ).rejects.toThrow("too many attempts, try again later");
+  });
+});
+
+describe("actorOf", () => {
+  it("builds the actor of a signed-in user", async () => {
+    const { signIn, user } = await setup();
+    const signedIn = await signIn();
+
+    expect(actorOf(signedIn, ip("2606:4700:4700::1111"))).toEqual({
+      kind: "user",
+      userId: user.id,
+      username: "admin",
+      role: "admin",
+      ip: "2606:4700:4700::1111",
+    });
+    expect(actorOf(signedIn, null).ip).toBeNull();
+  });
+});

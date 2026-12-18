@@ -10,7 +10,7 @@ export default defineConfig({
       include: ["src/**/*.ts"],
       // The two entry points only hand the real process to tested functions
       // (bootstrap() and runHealthcheck()).
-      exclude: ["src/**/*.test.ts", "src/main.ts", "src/healthcheck-main.ts"],
+      exclude: ["src/**/*.test.ts", "src/main.ts", "src/healthcheck-main.ts", "src/cli/main.ts"],
       reporter: ["text", "html", "lcov", "json-summary"],
       thresholds: {
         lines: 90,

@@ -1,6 +1,19 @@
 import { Hono } from "hono";
 import type { Logger } from "../infrastructure/logging/logger.js";
 
+/**
+ * Sent with every response. The strict CSP allows no inline scripts or styles;
+ * HSTS is set by the reverse proxy.
+ */
+export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  "Content-Security-Policy":
+    "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "same-origin",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+};
+
 /** A dependency the app needs to serve traffic, e.g. the database. */
 export interface ReadinessCheck {
   readonly name: string;
@@ -11,12 +24,20 @@ export interface AppDependencies {
   readonly logger: Logger;
   readonly readinessChecks?: readonly ReadinessCheck[];
   /** Feature routes mounted at the root, e.g. the update API. */
-  readonly routes?: readonly Hono[];
+  // biome-ignore lint/suspicious/noExplicitAny: sub-apps have their own variable types
+  readonly routes?: readonly Hono<any>[];
 }
 
 /** Builds the HTTP application without binding a port, so tests can call `app.request()`. */
 export function createApp({ logger, readinessChecks = [], routes = [] }: AppDependencies) {
   const app = new Hono();
+
+  app.use("*", async (c, next) => {
+    await next();
+    for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+      c.header(name, value);
+    }
+  });
 
   app.get("/healthz", (c) => c.json({ status: "ok" }));
 

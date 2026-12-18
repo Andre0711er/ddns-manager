@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createTestLogger } from "../../test/helpers/logger.js";
-import { createApp } from "./app.js";
+import { createApp, SECURITY_HEADERS } from "./app.js";
 
 describe("createApp", () => {
   it("answers GET /healthz with ok", async () => {
@@ -89,5 +89,18 @@ describe("createApp", () => {
         path: "/boom",
       }),
     );
+  });
+
+  it("sends the security headers with every response", async () => {
+    const { logger } = createTestLogger();
+    const app = createApp({ logger });
+
+    for (const path of ["/healthz", "/missing"]) {
+      const res = await app.request(path);
+      for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+        expect(res.headers.get(name)).toBe(value);
+      }
+    }
+    expect(SECURITY_HEADERS["Content-Security-Policy"]).toContain("frame-ancestors 'none'");
   });
 });

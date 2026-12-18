@@ -1,9 +1,8 @@
-import { getConnInfo } from "@hono/node-server/conninfo";
 import { type Context, Hono } from "hono";
 import type { Credentials, UpdateService } from "../../application/update-service.js";
 import { formatUpdateResponse, type ResponseStyle } from "../../domain/dyndns.js";
 import type { Cidr } from "../../domain/ip.js";
-import { resolveClientIp } from "../client-ip.js";
+import { resolveClientIp, socketPeer } from "../client-ip.js";
 
 /** Paths of the DynDNS2 update endpoint, identical to the Go original. */
 export const UPDATE_PATHS = ["/update", "/nic/update", "/v2/update", "/v3/update"] as const;
@@ -39,14 +38,6 @@ function queryCredentials(query: URLSearchParams): Credentials | null {
   const password = query.get("password");
   return username && password ? { username, password } : null;
 }
-
-const socketPeer = (c: Context): string | undefined => {
-  try {
-    return getConnInfo(c).remote.address;
-  } catch {
-    return undefined;
-  }
-};
 
 export function createUpdateRoutes(options: UpdateRouteOptions): Hono {
   const app = new Hono();

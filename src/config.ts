@@ -84,6 +84,10 @@ const envSchema = z.object({
     .min(MIN_APP_SECRET_LENGTH, `must have at least ${MIN_APP_SECRET_LENGTH} characters`)
     .optional(),
   DDNS_WEBHOOK_ALLOWED_TARGETS: cidrList,
+  DDNS_SESSION_IDLE_TIMEOUT: duration(60_000).prefault("30m"),
+  DDNS_SESSION_MAX_AGE: duration(60_000).prefault("12h"),
+  DDNS_INITIAL_ADMIN_USERNAME: z.string().trim().min(1).optional(),
+  DDNS_INITIAL_ADMIN_PASSWORD: z.string().min(1).optional(),
 });
 
 export interface Config {
@@ -112,6 +116,12 @@ export interface Config {
   readonly appSecret: string | undefined;
   /** Webhook targets that may be private or use plain HTTP (e.g. an internal n8n). */
   readonly webhookAllowedTargets: readonly Cidr[];
+  /** A web session ends after this long without a request (ms). */
+  readonly sessionIdleTimeoutMs: number;
+  /** A web session ends this long after the login (ms). */
+  readonly sessionMaxAgeMs: number;
+  /** Creates this administrator on a start without any users; the password must be changed at the first login. */
+  readonly initialAdmin: { readonly username: string; readonly password: string } | undefined;
 }
 
 export class ConfigError extends Error {
@@ -175,6 +185,21 @@ export function loadConfig(env: Environment, readFile: ReadFile = defaultReadFil
   }
 
   const values = result.data;
+  const issues: string[] = [];
+  if (
+    (values.DDNS_INITIAL_ADMIN_USERNAME === undefined) !==
+    (values.DDNS_INITIAL_ADMIN_PASSWORD === undefined)
+  ) {
+    issues.push("DDNS_INITIAL_ADMIN_USERNAME and DDNS_INITIAL_ADMIN_PASSWORD must be set together");
+  }
+  if (values.DDNS_SESSION_IDLE_TIMEOUT === 0 || values.DDNS_SESSION_MAX_AGE === 0) {
+    issues.push("DDNS_SESSION_IDLE_TIMEOUT and DDNS_SESSION_MAX_AGE cannot be turned off");
+  } else if (values.DDNS_SESSION_IDLE_TIMEOUT > values.DDNS_SESSION_MAX_AGE) {
+    issues.push("DDNS_SESSION_IDLE_TIMEOUT must not be longer than DDNS_SESSION_MAX_AGE");
+  }
+  if (issues.length > 0) {
+    throw new ConfigError(issues);
+  }
   return {
     port: values.DDNS_PORT,
     host: values.DDNS_HOST,
@@ -192,5 +217,15 @@ export function loadConfig(env: Environment, readFile: ReadFile = defaultReadFil
     reconcileIntervalMs: values.DDNS_RECONCILE_INTERVAL,
     appSecret: values.DDNS_APP_SECRET,
     webhookAllowedTargets: values.DDNS_WEBHOOK_ALLOWED_TARGETS,
+    sessionIdleTimeoutMs: values.DDNS_SESSION_IDLE_TIMEOUT,
+    sessionMaxAgeMs: values.DDNS_SESSION_MAX_AGE,
+    initialAdmin:
+      values.DDNS_INITIAL_ADMIN_USERNAME === undefined ||
+      values.DDNS_INITIAL_ADMIN_PASSWORD === undefined
+        ? undefined
+        : {
+            username: values.DDNS_INITIAL_ADMIN_USERNAME,
+            password: values.DDNS_INITIAL_ADMIN_PASSWORD,
+          },
   };
 }

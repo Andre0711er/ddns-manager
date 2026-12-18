@@ -1,4 +1,15 @@
+import { getConnInfo } from "@hono/node-server/conninfo";
+import type { Context } from "hono";
 import { type Cidr, cidrContains, type IpAddress, parseIp } from "../domain/ip.js";
+
+/** Address of the TCP peer from the Node.js socket; `undefined` outside a Node.js server. */
+export function socketPeer(c: Context): string | undefined {
+  try {
+    return getConnInfo(c).remote.address;
+  } catch {
+    return undefined;
+  }
+}
 
 export interface ClientIpInput {
   /** Address of the TCP peer, e.g. the reverse proxy. */

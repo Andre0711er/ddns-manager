@@ -137,15 +137,25 @@ Notes:
 - Endpoints are managed through `WebhookService`; the admin UI for it follows in M7.
 - `Retry-After` parsing moved into a shared module and only accepts real HTTP dates.
 
-### M6 – Users and authentication
+### M6 – Users and authentication ✅
 
-- [ ] `users`/`sessions`, login/logout, session rotation, idle and absolute timeout
-- [ ] CSRF middleware (token + `Origin`/`Sec-Fetch-Site`)
-- [ ] Roles `admin`/`user`, authorization enforced in the services (not only in routes)
-- [ ] Bootstrap: CLI `user:create`, initial admin via env/secret, forced password change
-- [ ] Login rate limit, uniform error messages
-- [ ] Audit log
+- [x] `users`/`sessions`, login/logout, new session on every login (old one ended), idle (`DDNS_SESSION_IDLE_TIMEOUT`, 30 min) and absolute timeout (`DDNS_SESSION_MAX_AGE`, 12 h); only the SHA-256 of the session token is stored
+- [x] CSRF middleware: `Sec-Fetch-Site`/`Origin` must name our origin (at least one must be present) and, once signed in, the session token must come as `X-CSRF-Token` header or `_csrf` form field
+- [x] Roles `admin`/`user`, authorization enforced in the services (`UserService`, `WebhookService` take the acting user)
+- [x] Bootstrap: CLI `user:create`/`user:reset-password`, initial admin via `DDNS_INITIAL_ADMIN_USERNAME`/`DDNS_INITIAL_ADMIN_PASSWORD(_FILE)`, forced password change
+- [x] Login rate limit (10 failures per address and per account in 15 min; addresses that signed in to the account before stay allowed, so an attacker cannot lock the owner out), one error message for every reason, unknown users cost the same hashing work; form bodies are limited to 16 KB
+- [x] Audit log (logins, logouts, password changes, user and webhook changes; diffs without secrets)
 - [ ] (M6b, optional) TOTP 2FA with recovery codes
+
+Notes:
+
+- The sign-in pages are plain HTML for now (no styles, CSP-compatible); the design system and the other pages follow in M7.
+- The cookie is `__Host-session` (`Secure`, `HttpOnly`, `SameSite=Lax`) when `DDNS_BASE_URL` is HTTPS, otherwise `ddns_session` without `Secure` (local development).
+- Password rules follow NIST SP 800-63B: at least 12 characters (counted as characters, not bytes), at most 256, not the username, not trivially repetitive; no composition rules.
+- The last active administrator can be neither demoted, disabled nor deleted, and administrators cannot demote, disable or delete themselves.
+- Every response carries security headers (CSP `default-src 'self'`, `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`); HSTS is left to the proxy.
+- Ended sessions are removed hourly.
+- The per-account limit counts username and email of one account together. While an account is under attack, only the last 16 addresses that signed in to it are accepted; signing in from a new address then has to wait until the window ends (the same trade-off as for the update API).
 
 ### M7 – Admin UI (htmx 4)
 

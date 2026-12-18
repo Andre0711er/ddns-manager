@@ -48,5 +48,6 @@ Versions follow [Semantic Versioning](https://semver.org/). A release is a `vX.Y
    ```
 
 3. CI checks that the tag matches `package.json` and has a changelog section, runs all tests, then pushes `ghcr.io/andre0711er/ddns-manager` with the tags `X.Y.Z`, `X.Y` and `latest`, and creates a GitHub release with the changelog section as notes.
+4. After the first release only: GitHub may create the container package as private. Check it under the repository's *Packages* and set its visibility to public in the package settings, so `docker pull` works without signing in (as in the README's quick start).
 
 Never move or reuse a released tag; fix mistakes with a new patch release.

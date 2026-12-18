@@ -657,3 +657,100 @@ describe("DnsSyncService domain events", () => {
     ]);
   });
 });
+
+describe("DnsSyncService.compare", () => {
+  it("reports matching, missing, different and extra record sets without changing anything", async () => {
+    const { repositories, hetzner, service } = setup();
+    const domain = seedDomain(repositories, { allowWildcard: true });
+    const home = seedHost(repositories, {
+      domainId: domain.id,
+      hostname: "home",
+      ipv4: ip("203.0.113.7"),
+      ipv6: ip("2001:db8::7"),
+    });
+    seedHost(repositories, { domainId: domain.id, hostname: "office", ipv4: ip("203.0.113.8") });
+    seedHost(repositories, { domainId: domain.id, hostname: "idle" });
+    repositories.cnames.create({
+      domainId: domain.id,
+      hostname: "www",
+      targetHostId: home.id,
+      ttl: 300,
+    });
+    hetzner.tamper(ZONE, a(HOME, "203.0.113.7"));
+    hetzner.tamper(ZONE, a("*.home.dyndns.example.com", "203.0.113.7"));
+    hetzner.tamper(ZONE, a("office.dyndns.example.com", "198.51.100.1", 300));
+    hetzner.tamper(ZONE, {
+      name: "idle.dyndns.example.com",
+      type: "AAAA",
+      ttl: 60,
+      values: ["2001:db8::99"],
+    });
+    hetzner.tamper(ZONE, a("unrelated.example.com", "198.51.100.2"));
+    const before = hetzner.calls.length;
+
+    const report = await service.compare();
+
+    expect(report.failures).toEqual([]);
+    expect(report.records.map((r) => [r.status, r.type, r.name, r.expected, r.actual])).toEqual([
+      ["ok", "A", "*.home.dyndns.example.com", "203.0.113.7 (ttl 60)", "203.0.113.7 (ttl 60)"],
+      ["missing", "AAAA", "*.home.dyndns.example.com", "2001:db8::7 (ttl 60)", null],
+      ["missing", "A", "*.office.dyndns.example.com", "203.0.113.8 (ttl 60)", null],
+      ["missing", "CNAME", "*.www.dyndns.example.com", "home.dyndns.example.com (ttl 300)", null],
+      ["ok", "A", HOME, "203.0.113.7 (ttl 60)", "203.0.113.7 (ttl 60)"],
+      ["missing", "AAAA", HOME, "2001:db8::7 (ttl 60)", null],
+      ["extra", "AAAA", "idle.dyndns.example.com", null, "2001:db8::99 (ttl 60)"],
+      [
+        "different",
+        "A",
+        "office.dyndns.example.com",
+        "203.0.113.8 (ttl 60)",
+        "198.51.100.1 (ttl 300)",
+      ],
+      ["missing", "CNAME", "www.dyndns.example.com", "home.dyndns.example.com (ttl 300)", null],
+    ]);
+    expect(report.records[0]).toMatchObject({ provider: "hetzner", zone: ZONE });
+    expect(hetzner.calls.slice(before)).toEqual([{ op: "list", zone: ZONE }]);
+    expect(repositories.syncState.listByZone("hetzner", ZONE)).toEqual([]);
+  });
+
+  it("follows the provider mode and reports zones that cannot be read", async () => {
+    const { repositories, hetzner, dryRun, service } = setup({ mode: "dry-run" });
+    const first = seedDomain(repositories);
+    const other = seedDomain(repositories, { fqdn: "other.example.org", zone: "example.org" });
+    seedHost(repositories, { domainId: first.id, hostname: "a", ipv4: ip("203.0.113.1") });
+    seedHost(repositories, { domainId: other.id, hostname: "b", ipv4: ip("203.0.113.2") });
+    dryRun.failNext(1);
+
+    const report = await service.compare();
+
+    expect(report).toEqual({
+      records: [
+        {
+          provider: "dry-run",
+          zone: "example.org",
+          name: "b.other.example.org",
+          type: "A",
+          status: "missing",
+          expected: "203.0.113.2 (ttl 60)",
+          actual: null,
+        },
+      ],
+      failures: [{ provider: "dry-run", zone: "example.com", message: "HTTP 503" }],
+    });
+    expect(hetzner.calls).toEqual([]);
+    expect(dryRun.calls).toEqual([
+      { op: "list", zone: "example.com" },
+      { op: "list", zone: "example.org" },
+    ]);
+  });
+
+  it("stops when aborted", async () => {
+    const { repositories, hetzner, service } = setup();
+    seedDomain(repositories);
+    const controller = new AbortController();
+    controller.abort();
+    hetzner.failNext(1, new Error("aborted"));
+
+    await expect(service.compare(controller.signal)).rejects.toThrow("aborted");
+  });
+});

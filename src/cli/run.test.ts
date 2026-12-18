@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { createFakeProvider } from "../../test/helpers/dns.js";
 import { fastHasher } from "../../test/helpers/hasher.js";
 import {
   changeLegacyDatabase,
@@ -54,6 +55,7 @@ describe("runCli", () => {
     [["import-legacy", "old.db", "--provider", "route53"], 'Unknown provider "route53"'],
     [["import-legacy", "old.db", "--zone", "dyndns.example.com"], "--zone needs <domain>=<zone>"],
     [["import-legacy", "old.db", "--zone", "a=b=c"], "--zone needs <domain>=<zone>"],
+    [["dns:check", "extra"], "Unexpected arguments: extra"],
   ])("refuses %j", async (argv, message) => {
     const { run, err } = setup();
 
@@ -215,6 +217,91 @@ describe("runCli", () => {
 
     expect(err[0]).toMatch(/^Error: cannot open /);
     expect(existsSync(env.DDNS_DATABASE_PATH)).toBe(false);
+  });
+
+  it("compares the records with Hetzner without changing them", async () => {
+    const { run, out, env } = setup();
+    await run(
+      "import-legacy",
+      createLegacyDatabase(LEGACY_SAMPLE),
+      "--zone",
+      "dyndns.example.com=example.com",
+    );
+    const db = Database.open(env.DDNS_DATABASE_PATH);
+    db.run(
+      "INSERT INTO domains (fqdn, provider, zone, default_ttl, created_at, updated_at) VALUES ('test.example.org', 'dry-run', 'example.org', 60, 'T', 'T')",
+    );
+    db.close();
+    const hetzner = createFakeProvider({
+      "example.com": [
+        { name: "home.dyndns.example.com", type: "A", ttl: 60, values: ["203.0.113.10"] },
+        { name: "office.dyndns.example.com", type: "AAAA", ttl: 60, values: ["2001:db8::10"] },
+      ],
+    });
+    const check = () =>
+      runCli(["dns:check"], {
+        env,
+        out: (line) => out.push(line),
+        err: () => {},
+        passwordHasher: fastHasher,
+        dnsProviders: { hetzner: hetzner.provider },
+      });
+    out.length = 0;
+
+    expect(await check()).toBe(3);
+    expect(out).toEqual([
+      "! domain test.example.org uses the dry-run provider and is not checked",
+      "= A home.dyndns.example.com: 203.0.113.10 (ttl 60)",
+      "~ AAAA office.dyndns.example.com: found 2001:db8::10 (ttl 60), would write 2001:db8::10 (ttl 300)",
+      "+ CNAME www.dyndns.example.com: missing, would write home.dyndns.example.com (ttl 60)",
+      "1 of 3 record set(s) match; 0 zone(s) could not be read.",
+    ]);
+    expect(hetzner.calls).toEqual([{ op: "list", zone: "example.com" }]);
+
+    hetzner.tamper("example.com", {
+      name: "www.dyndns.example.com",
+      type: "A",
+      ttl: 60,
+      values: ["198.51.100.1"],
+    });
+    out.length = 0;
+    expect(await check()).toBe(3);
+    expect(out).toContain(
+      "? A www.dyndns.example.com: found 198.51.100.1 (ttl 60), not managed by ddns-manager (left alone)",
+    );
+
+    hetzner.failNext(1);
+    out.length = 0;
+    expect(await check()).toBe(1);
+    expect(out.slice(-2)).toEqual([
+      "! zone example.com: HTTP 503",
+      "0 of 0 record set(s) match; 1 zone(s) could not be read.",
+    ]);
+  });
+
+  it("reports matching records with exit code 0 and needs a token", async () => {
+    const { out, err, env } = setup();
+    const check = (dnsProviders?: Parameters<typeof runCli>[1]["dnsProviders"]) =>
+      runCli(["dns:check"], {
+        env,
+        out: (line) => out.push(line),
+        err: (line) => err.push(line),
+        ...(dnsProviders === undefined ? {} : { dnsProviders }),
+      });
+
+    expect(await check({ hetzner: createFakeProvider().provider })).toBe(0);
+    expect(out).toEqual(["0 of 0 record set(s) match; 0 zone(s) could not be read."]);
+
+    expect(await check()).toBe(1);
+    expect(err).toEqual(["Error: dns:check needs DDNS_HETZNER_API_TOKEN"]);
+
+    const withToken = await runCli(["dns:check"], {
+      env: { ...env, DDNS_HETZNER_API_TOKEN: "test-token" },
+      out: () => {},
+      err: () => {},
+    });
+    // No domains, so the real provider is built but never called.
+    expect(withToken).toBe(0);
   });
 
   it("reports an invalid configuration", async () => {

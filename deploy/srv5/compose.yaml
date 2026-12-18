@@ -1,0 +1,77 @@
+# ddns-manager on srv5: the app behind nginx-proxy, plus BIND as its own
+# container (internal zones and the resolver for internal networks).
+#
+# Lives in its own directory (/opt/docker/ddns-manager), next to the old stack
+# in /opt/docker/dyndns, so both can run side by side during shadow operation
+# and the old stack stays untouched for a rollback. See docs/OPERATIONS.md.
+#
+#   docker compose up -d                  # ddns-manager only (shadow operation)
+#   docker compose --profile dns up -d    # with BIND (after the old "ddns" is stopped)
+name: ddns-manager
+
+services:
+  ddns-manager:
+    image: ghcr.io/andre0711er/ddns-manager:${DDNS_MANAGER_VERSION:?set DDNS_MANAGER_VERSION in .env}
+    restart: always
+    mem_limit: 256m
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      DDNS_BASE_URL: https://${DDNS_PUBLIC_HOST:?set DDNS_PUBLIC_HOST in .env}
+      DDNS_DATABASE_PATH: /data/ddns-manager.db
+      DDNS_BACKUP_DIR: /data/backups
+      DDNS_APP_SECRET_FILE: /run/secrets/app_secret
+      DDNS_HETZNER_API_TOKEN_FILE: /run/secrets/hetzner_token
+      # dry-run while the old stack still writes to Hetzner; live after the cutover.
+      DDNS_PROVIDER_MODE: ${DDNS_PROVIDER_MODE:-dry-run}
+      # Addresses of nginx-proxy in the "proxy" network (IPv4 and the IPv6 ULA prefix).
+      DDNS_TRUSTED_PROXIES: ${DDNS_TRUSTED_PROXIES:?set DDNS_TRUSTED_PROXIES in .env}
+      DDNS_UPDATE_RESPONSE_STYLE: ${DDNS_UPDATE_RESPONSE_STYLE:-dyndns2}
+      DDNS_LOG_LEVEL: ${DDNS_LOG_LEVEL:-info}
+      # nginx-proxy and acme-companion
+      VIRTUAL_HOST: ${DDNS_PUBLIC_HOST}
+      VIRTUAL_PORT: "8080"
+      LETSENCRYPT_HOST: ${DDNS_PUBLIC_HOST}
+      LETSENCRYPT_EMAIL: ${LETSENCRYPT_EMAIL:?set LETSENCRYPT_EMAIL in .env}
+    volumes:
+      # Must be writable for uid 1000 (the image runs as "node").
+      - ./data:/data
+    secrets:
+      - app_secret
+      - hetzner_token
+
+  bind:
+    image: internetsystemsconsortium/bind9:${BIND_VERSION:-9.20}
+    profiles: [dns]
+    restart: always
+    mem_limit: 256m
+    # Log to stderr (the options file defines the channels), not to /var/log/bind.
+    command: ["-f", "-c", "/etc/bind/named.conf"]
+    ports:
+      - "${DNS_LISTEN_LOCAL:-127.0.0.1}:53:53"
+      - "${DNS_LISTEN_LOCAL:-127.0.0.1}:53:53/udp"
+      - "${DNS_LISTEN_INTERNAL:?set DNS_LISTEN_INTERNAL in .env}:53:53"
+      - "${DNS_LISTEN_INTERNAL}:53:53/udp"
+      - "${DNS_LISTEN_PUBLIC_IPV4:?set DNS_LISTEN_PUBLIC_IPV4 in .env}:53:53"
+      - "${DNS_LISTEN_PUBLIC_IPV4}:53:53/udp"
+      - "[${DNS_LISTEN_PUBLIC_IPV6:?set DNS_LISTEN_PUBLIC_IPV6 in .env}]:53:53"
+      - "[${DNS_LISTEN_PUBLIC_IPV6}]:53:53/udp"
+    volumes:
+      - ./bind/named.conf:/etc/bind/named.conf:ro
+      # Taken over unchanged from the old stack (resources/named.conf and zones.conf).
+      - ./bind/named.conf.options:/etc/bind/named.conf.options:ro
+      - ./bind/named.conf.local:/etc/bind/named.conf.local:ro
+      # Secondary zones and managed keys; must be writable for uid 53 (bind in the image).
+      - ./bind/cache:/var/cache/bind
+
+secrets:
+  app_secret:
+    file: ./secrets/app_secret
+  hetzner_token:
+    file: ./secrets/hetzner_token
+
+networks:
+  default:
+    name: proxy
+    external: true

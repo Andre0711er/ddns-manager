@@ -236,6 +236,11 @@ th {
   font-weight: 600;
 }
 
+th[scope="row"] {
+  width: 50%;
+  font-size: 0.9rem;
+}
+
 tbody tr:hover {
   background: var(--surface-2);
 }

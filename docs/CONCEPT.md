@@ -383,7 +383,7 @@ erDiagram
 | `outbox_events` | `seq` (processing order), `id` (ULID), `type`, `payload` (JSON), `created_at`, `processed_at`, `attempts`, `next_attempt_at`, `last_error` |
 | `webhooks` | `id`, `name`, `url`, `secret_enc`, `event_types` (JSON), `active` |
 | `webhook_deliveries` | `id`, `webhook_id`, `event_id`, `attempt`, `status`, `http_status`, `duration_ms`, `response_excerpt`, `at` |
-| `audit_log` | `id`, `user_id`, `action`, `entity`, `entity_id`, `diff` (JSON), `at`, `ip` |
+| `audit_log` | `id`, `user_id`, `username` (kept after the user is deleted), `action`, `entity`, `entity_id`, `diff` (JSON), `at`, `ip` |
 | `settings` | `key`, `value` |
 
 All timestamps are UTC (ISO 8601). Log retention (previously `DDNS_CLEAR_LOG_INTERVAL`, currently 90 days) runs as a job followed by `PRAGMA incremental_vacuum`, so the database does not grow without bound.

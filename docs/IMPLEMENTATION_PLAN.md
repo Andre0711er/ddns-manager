@@ -157,7 +157,7 @@ Notes:
 - Ended sessions are removed hourly.
 - The per-account limit counts username and email of one account together. While an account is under attack, only the last 16 addresses that signed in to it are accepted; signing in from a new address then has to wait until the window ends (the same trade-off as for the update API).
 
-### M7 – Admin UI (htmx 4)
+### M7 – Admin UI (htmx 4) ✅
 
 M7 is split in two pull requests: **M7a** (foundation and the DynDNS pages) and **M7b** (the remaining pages).
 
@@ -165,7 +165,7 @@ M7 is split in two pull requests: **M7a** (foundation and the DynDNS pages) and 
 - [x] Design system (CSS variables, light/dark via `prefers-color-scheme`, responsive, visible focus, skip link), layout, navigation, flash messages
 - [x] Full pages for every request (boosted navigation swaps the body), `Vary: HX-Request`; live search via `hx-select`
 - [x] Pages (M7a): login, password change, dashboard, hosts (list with live search, detail with records/sync state/updates, form), CNAMEs, domains, update log (filters, paging)
-- [ ] Pages (M7b): webhooks, users, audit log, profile (sessions), settings
+- [x] Pages (M7b): webhooks (list, form, deliveries, send test, send again, new secret), users (list, form, temporary passwords, reset, delete), audit log, profile (sessions), settings (read-only)
 - [x] Inline validation (HTTP 422 with the form and errors at the fields); deletion via POST with `hx-confirm`
 - [x] Config snippets (curl dual-stack, FRITZ!Box, ddclient, inadyn) with one-time secret display and copy buttons
 - [ ] (M7b, optional) live updates via `hx-sse`
@@ -180,6 +180,13 @@ Notes (M7a):
 - Deletion uses a POST form with `hx-confirm` instead of `hx-delete`, so it also works without JavaScript (without the confirmation then).
 - Sign-in and sign-out load full pages (`hx-boost="false"`), so the CSRF header on `<body>` is never left over from an old session.
 - Addresses are not edited in the UI; they come from the update API (and the import in M8).
+
+Notes (M7b):
+
+- The settings page is read-only: the service is configured with environment variables, and the page shows the values in effect (secrets only as "set"/"not set").
+- Webhook URLs appear in full only on the webhook's own pages; lists and the audit log show the origin, because paths often carry tokens.
+- Temporary passwords and signing secrets are shown once, on a page that is not added to the browser history.
+- Live updates via `hx-sse` (optional) are not part of M7; the dashboard shows the state at page load.
 - Changing a domain's provider stops tracking its records at the old provider instead of deleting them there (switching to "dry run" must never wipe live DNS); the new `domain.updated` event then writes all records of the domain at the new provider.
 - Pages rendered in answer to a post (a new secret, a form with errors) send `HX-Push-Url: false`, so a reload never asks for a POST-only URL; unknown paths get an HTML 404 page in the browser.
 

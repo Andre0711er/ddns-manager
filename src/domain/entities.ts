@@ -35,6 +35,8 @@ export interface AuditEntry {
   readonly id: number;
   /** `null` for system actions or a deleted user. */
   readonly userId: number | null;
+  /** The acting user's name, kept after the user is deleted; `null` for system actions. */
+  readonly username: string | null;
   /** e.g. `user.created`, `auth.login` */
   readonly action: string;
   /** e.g. `user`, `webhook` */

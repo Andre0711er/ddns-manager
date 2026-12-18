@@ -8,6 +8,7 @@ function toEntry(row: SqlRow): AuditEntry {
   return {
     id: integer(row, "id"),
     userId: nullableInteger(row, "user_id"),
+    username: nullableText(row, "username"),
     action: text(row, "action"),
     entity: text(row, "entity"),
     entityId: nullableText(row, "entity_id"),
@@ -25,10 +26,11 @@ export class SqliteAuditLogRepository implements AuditLogRepository {
 
   append(entry: NewAuditEntry): AuditEntry {
     const { lastInsertRowid } = this.db.run(
-      `INSERT INTO audit_log (user_id, action, entity, entity_id, diff, at, ip)
-       VALUES (:userId, :action, :entity, :entityId, :diff, :now, :ip)`,
+      `INSERT INTO audit_log (user_id, username, action, entity, entity_id, diff, at, ip)
+       VALUES (:userId, :username, :action, :entity, :entityId, :diff, :now, :ip)`,
       {
         userId: entry.userId,
+        username: entry.username,
         action: entry.action,
         entity: entry.entity,
         entityId: entry.entityId,

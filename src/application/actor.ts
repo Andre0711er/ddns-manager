@@ -61,6 +61,7 @@ export function audit(
 ): void {
   log.append({
     userId: actor.kind === "user" ? actor.userId : null,
+    username: actor.kind === "user" ? actor.username : null,
     action,
     entity,
     entityId: entityId === null ? null : String(entityId),

@@ -31,11 +31,13 @@ import { createLogger, type Logger } from "./infrastructure/logging/logger.js";
 import { HttpWebhookSender } from "./infrastructure/webhooks/http-sender.js";
 import { generateWebhookSecret } from "./infrastructure/webhooks/signature.js";
 import { startServer } from "./server.js";
+import { describeSettings } from "./settings-summary.js";
 import { readVersion } from "./version.js";
 import { createApp } from "./web/app.js";
 import { createAssetRoutes, loadAssets } from "./web/assets.js";
 import { createAdminRoutes } from "./web/routes/admin.js";
 import { createAuthRoutes } from "./web/routes/auth.js";
+import { createManageRoutes } from "./web/routes/manage.js";
 import { createUpdateRoutes } from "./web/routes/update.js";
 import { createUi } from "./web/ui.js";
 import { OutboxDispatcher } from "./worker/outbox-dispatcher.js";
@@ -272,6 +274,13 @@ export async function bootstrap({
           ui,
           secureCookies,
           sessionMaxAgeMs: config.sessionMaxAgeMs,
+        }),
+        createManageRoutes({
+          ui,
+          auth,
+          users,
+          webhooks,
+          settings: describeSettings(config, [...providers.keys()]),
         }),
         createAdminRoutes({
           ui,

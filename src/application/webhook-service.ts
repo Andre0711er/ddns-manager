@@ -85,6 +85,11 @@ export class WebhookService {
     this.#deps = dependencies;
   }
 
+  /** Whether secrets can be stored, i.e. DDNS_APP_SECRET is set. */
+  get canStoreSecrets(): boolean {
+    return this.#deps.secretBox !== null;
+  }
+
   /** All endpoints. @throws ForbiddenError (admins only) */
   list(actor: Actor): Webhook[] {
     requireAdmin(actor);
@@ -431,7 +436,9 @@ export class WebhookService {
   #name(name: string): string {
     const trimmed = name.trim();
     if (trimmed === "" || trimmed.length > MAX_NAME_LENGTH) {
-      throw new ValidationError(`the name must have 1 to ${MAX_NAME_LENGTH} characters`);
+      throw new ValidationError(`the name must have 1 to ${MAX_NAME_LENGTH} characters`, {
+        field: "name",
+      });
     }
     return trimmed;
   }
@@ -439,11 +446,13 @@ export class WebhookService {
   #url(url: string): string {
     const trimmed = url.trim();
     if (trimmed.length > MAX_URL_LENGTH) {
-      throw new ValidationError(`the URL must not be longer than ${MAX_URL_LENGTH} characters`);
+      throw new ValidationError(`the URL must not be longer than ${MAX_URL_LENGTH} characters`, {
+        field: "url",
+      });
     }
     const problem = this.#deps.sender.checkUrl(trimmed);
     if (problem !== null) {
-      throw new ValidationError(`invalid URL: ${problem}`);
+      throw new ValidationError(`invalid URL: ${problem}`, { field: "url" });
     }
     return trimmed;
   }
@@ -451,14 +460,16 @@ export class WebhookService {
   #eventTypes(types: readonly string[]): string[] {
     const unique = [...new Set(types)];
     if (unique.length === 0) {
-      throw new ValidationError("select at least one event type");
+      throw new ValidationError("select at least one event type", { field: "eventTypes" });
     }
     const unknown = unique.filter(
       (type) =>
         type !== ALL_EVENTS && !(SUBSCRIBABLE_EVENT_TYPES as readonly string[]).includes(type),
     );
     if (unknown.length > 0) {
-      throw new ValidationError(`unknown event types: ${unknown.join(", ")}`);
+      throw new ValidationError(`unknown event types: ${unknown.join(", ")}`, {
+        field: "eventTypes",
+      });
     }
     return unique.includes(ALL_EVENTS) ? [ALL_EVENTS] : unique;
   }

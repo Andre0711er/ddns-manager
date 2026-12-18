@@ -14,6 +14,7 @@ describe("SqliteAuditLogRepository", () => {
 
     const first = repositories.auditLog.append({
       userId: user.id,
+      username: "admin",
       action: "user.updated",
       entity: "user",
       entityId: "7",
@@ -23,6 +24,7 @@ describe("SqliteAuditLogRepository", () => {
     clock.advance(1000);
     const second = repositories.auditLog.append({
       userId: null,
+      username: null,
       action: "user.created",
       entity: "user",
       entityId: null,
@@ -33,6 +35,7 @@ describe("SqliteAuditLogRepository", () => {
     expect(first).toEqual({
       id: 1,
       userId: user.id,
+      username: "admin",
       action: "user.updated",
       entity: "user",
       entityId: "7",
@@ -55,6 +58,7 @@ describe("SqliteAuditLogRepository", () => {
     });
     repositories.auditLog.append({
       userId: user.id,
+      username: "admin",
       action: "auth.login",
       entity: "user",
       entityId: String(user.id),
@@ -64,6 +68,9 @@ describe("SqliteAuditLogRepository", () => {
 
     repositories.users.delete(user.id);
 
-    expect(repositories.auditLog.list({ limit: 1 })[0]?.userId).toBeNull();
+    expect(repositories.auditLog.list({ limit: 1 })[0]).toMatchObject({
+      userId: null,
+      username: "admin",
+    });
   });
 });

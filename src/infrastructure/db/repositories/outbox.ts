@@ -70,6 +70,15 @@ export class SqliteOutboxRepository implements OutboxRepository {
     return entries;
   }
 
+  findEvent(eventId: string): AnyDomainEvent | null {
+    const row = this.db.get("SELECT * FROM outbox_events WHERE id = :id", { id: eventId });
+    if (row === undefined) {
+      return null;
+    }
+    const entry = toEntry(row);
+    return "corrupt" in entry ? null : entry.event;
+  }
+
   markProcessed(eventId: string): void {
     this.db.run("UPDATE outbox_events SET processed_at = :now, last_error = NULL WHERE id = :id", {
       id: eventId,

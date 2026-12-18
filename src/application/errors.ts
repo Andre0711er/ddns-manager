@@ -49,3 +49,19 @@ export class ProviderError extends Error {
     this.retryAfterMs = options.retryAfterMs;
   }
 }
+
+/** A webhook request got no HTTP response (blocked target, timeout, network error). */
+export class WebhookSendError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "WebhookSendError";
+  }
+}
+
+/** A value the caller supplied is not acceptable; the message says why. */
+export class ValidationError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "ValidationError";
+  }
+}

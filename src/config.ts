@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { ProviderMode } from "./application/dns-sync.js";
 import type { ResponseStyle } from "./domain/dyndns.js";
 import { type Cidr, parseCidr } from "./domain/ip.js";
+import { MIN_APP_SECRET_LENGTH } from "./infrastructure/crypto/secret-box.js";
 
 /** Raw environment, e.g. `process.env`. */
 export type Environment = Readonly<Record<string, string | undefined>>;
@@ -43,6 +44,26 @@ const duration = (minMs: number) =>
     return ms;
   });
 
+/** Comma-separated IP addresses and CIDR ranges. */
+const cidrList = z
+  .string()
+  .default("")
+  .transform((value, ctx) => {
+    const cidrs: Cidr[] = [];
+    for (const entry of value
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => part !== "")) {
+      const cidr = parseCidr(entry);
+      if (cidr === null) {
+        ctx.addIssue({ code: "custom", message: `"${entry}" is not an IP address or CIDR range` });
+      } else {
+        cidrs.push(cidr);
+      }
+    }
+    return cidrs;
+  });
+
 const envSchema = z.object({
   DDNS_PORT: z.coerce.number().int().min(0).max(65_535).default(8080),
   DDNS_HOST: z.string().min(1).optional(),
@@ -52,32 +73,17 @@ const envSchema = z.object({
   DDNS_LOG_RETENTION_DAYS: z.coerce.number().int().min(1).default(90),
   DDNS_BACKUP_DIR: z.string().min(1).default("data/backups"),
   DDNS_BACKUP_KEEP: z.coerce.number().int().min(0).default(7),
-  DDNS_TRUSTED_PROXIES: z
-    .string()
-    .default("")
-    .transform((value, ctx) => {
-      const cidrs: Cidr[] = [];
-      for (const entry of value
-        .split(",")
-        .map((part) => part.trim())
-        .filter((part) => part !== "")) {
-        const cidr = parseCidr(entry);
-        if (cidr === null) {
-          ctx.addIssue({
-            code: "custom",
-            message: `"${entry}" is not an IP address or CIDR range`,
-          });
-        } else {
-          cidrs.push(cidr);
-        }
-      }
-      return cidrs;
-    }),
+  DDNS_TRUSTED_PROXIES: cidrList,
   DDNS_UPDATE_RESPONSE_STYLE: z.enum(["dyndns2", "legacy"]).default("dyndns2"),
   DDNS_ALLOW_QUERY_CREDENTIALS: z.stringbool().default(false),
   DDNS_PROVIDER_MODE: z.enum(["live", "dry-run"]).default("live"),
   DDNS_HETZNER_API_TOKEN: z.string().trim().min(1).optional(),
   DDNS_RECONCILE_INTERVAL: duration(60_000).prefault("1h"),
+  DDNS_APP_SECRET: z
+    .string()
+    .min(MIN_APP_SECRET_LENGTH, `must have at least ${MIN_APP_SECRET_LENGTH} characters`)
+    .optional(),
+  DDNS_WEBHOOK_ALLOWED_TARGETS: cidrList,
 });
 
 export interface Config {
@@ -102,6 +108,10 @@ export interface Config {
   readonly hetznerApiToken: string | undefined;
   /** Interval of the drift check in ms; 0 turns it off. */
   readonly reconcileIntervalMs: number;
+  /** Key material for encrypting stored secrets; without it, webhooks cannot be used. */
+  readonly appSecret: string | undefined;
+  /** Webhook targets that may be private or use plain HTTP (e.g. an internal n8n). */
+  readonly webhookAllowedTargets: readonly Cidr[];
 }
 
 export class ConfigError extends Error {
@@ -180,5 +190,7 @@ export function loadConfig(env: Environment, readFile: ReadFile = defaultReadFil
     providerMode: values.DDNS_PROVIDER_MODE,
     hetznerApiToken: values.DDNS_HETZNER_API_TOKEN,
     reconcileIntervalMs: values.DDNS_RECONCILE_INTERVAL,
+    appSecret: values.DDNS_APP_SECRET,
+    webhookAllowedTargets: values.DDNS_WEBHOOK_ALLOWED_TARGETS,
   };
 }

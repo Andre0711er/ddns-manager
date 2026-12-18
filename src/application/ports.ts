@@ -5,12 +5,15 @@
  */
 import type {
   Cname,
+  DeliveryStatus,
   DnsProviderName,
   Host,
   ManagedDomain,
   SyncState,
   SyncStatus,
   UpdateLogEntry,
+  Webhook,
+  WebhookDelivery,
 } from "../domain/entities.js";
 import type { AnyDomainEvent } from "../domain/events.js";
 import type { IpAddress } from "../domain/ip.js";
@@ -152,6 +155,8 @@ export interface OutboxRepository {
   append(event: AnyDomainEvent): void;
   /** Unprocessed events whose next attempt is due, in the order they were appended. */
   findDue(limit: number): OutboxEntry[];
+  /** A stored event, processed or not; `null` if unknown (or removed by retention). */
+  findEvent(eventId: string): AnyDomainEvent | null;
   markProcessed(eventId: string): void;
   markFailed(eventId: string, error: string, nextAttemptAt: string): void;
   /** Stops retrying: marks the event processed and keeps the reason in `last_error`. */
@@ -185,6 +190,113 @@ export interface SyncStateRepository {
   listByZone(provider: DnsProviderName, zone: string): SyncState[];
   /** Zones that have rows for `provider`. */
   listZones(provider: DnsProviderName): string[];
+}
+
+// --- webhooks ------------------------------------------------------------------
+
+export interface NewWebhook {
+  readonly name: string;
+  readonly url: string;
+  readonly eventTypes: readonly string[];
+  readonly active: boolean;
+  readonly secretEnc: string;
+}
+
+export interface WebhookChanges {
+  readonly name?: string;
+  readonly url?: string;
+  readonly eventTypes?: readonly string[];
+  readonly active?: boolean;
+  readonly secretEnc?: string;
+}
+
+export interface WebhookRepository {
+  create(webhook: NewWebhook): Webhook;
+  findById(id: number): Webhook | null;
+  list(): Webhook[];
+  /** @throws NotFoundError */
+  update(id: number, changes: WebhookChanges): Webhook;
+  /** Deletes the webhook with its delivery log; false if it did not exist. */
+  delete(id: number): boolean;
+}
+
+export interface NewWebhookDelivery {
+  readonly webhookId: number;
+  readonly eventId: string;
+  readonly status: DeliveryStatus;
+  readonly httpStatus: number | null;
+  readonly durationMs: number | null;
+  readonly responseExcerpt: string | null;
+  readonly error: string | null;
+}
+
+export interface WebhookDeliveryRepository {
+  /** Stores an attempt; its number is one more than the last attempt for the same webhook and event. */
+  append(delivery: NewWebhookDelivery): WebhookDelivery;
+  /** Newest first. */
+  listByWebhook(webhookId: number, limit: number): WebhookDelivery[];
+}
+
+export type WebhookQueueState = "pending" | "delivered" | "given_up";
+
+export interface WebhookQueueItem {
+  readonly webhookId: number;
+  readonly eventId: string;
+  readonly state: WebhookQueueState;
+  /** Failed attempts so far. */
+  readonly attempts: number;
+  readonly nextAttemptAt: string;
+  readonly lastError: string | null;
+}
+
+/** Which events still have to reach which endpoint; one row per endpoint and event. */
+export interface WebhookQueueRepository {
+  /** Queues the event for the endpoint; does nothing if it was queued before. Returns whether it was new. */
+  enqueue(webhookId: number, eventId: string): boolean;
+  /** Pending items whose next attempt is due, oldest first. */
+  findDue(limit: number): WebhookQueueItem[];
+  find(webhookId: number, eventId: string): WebhookQueueItem | null;
+  markDelivered(webhookId: number, eventId: string, attempts: number): void;
+  markFailed(
+    webhookId: number,
+    eventId: string,
+    attempts: number,
+    error: string,
+    nextAttemptAt: string,
+  ): void;
+  markGivenUp(webhookId: number, eventId: string, attempts: number, error: string): void;
+}
+
+/** Encrypts secrets for storage. `context` binds a ciphertext to its purpose. */
+export interface SecretBox {
+  seal(plaintext: string, context?: string): string;
+  /** @throws Error for a wrong key, tampered data or an unknown format. */
+  open(sealed: string, context?: string): string;
+}
+
+export interface WebhookRequest {
+  readonly url: string;
+  /** `webhook-id`: the same for every attempt of one message. */
+  readonly messageId: string;
+  readonly body: string;
+  /** Signing secret (`whsec_…`). */
+  readonly secret: string;
+}
+
+export interface WebhookResponse {
+  readonly status: number;
+  readonly durationMs: number;
+  /** Start of the response body. */
+  readonly excerpt: string;
+  /** For 429 and 503: how long the receiver asked us to wait. */
+  readonly retryAfterMs?: number | undefined;
+}
+
+export interface WebhookSender {
+  /** Why the URL can never be used (syntax, scheme, a literal address that is not allowed), or `null`. */
+  checkUrl(url: string): string | null;
+  /** POSTs the signed request. @throws WebhookSendError if no response arrives. */
+  send(request: WebhookRequest, signal?: AbortSignal): Promise<WebhookResponse>;
 }
 
 // --- event handling ------------------------------------------------------------

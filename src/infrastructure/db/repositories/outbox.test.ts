@@ -94,6 +94,19 @@ describe("SqliteOutboxRepository", () => {
     });
   });
 
+  it("finds stored events, processed or not", () => {
+    const { repositories, db, event } = setup();
+    const [kept, done, broken] = [event("kept"), event("done"), event("broken")];
+    for (const e of [kept, done, broken]) repositories.outbox.append(e);
+    repositories.outbox.markProcessed(done.id);
+    db.run("UPDATE outbox_events SET payload = '{' WHERE id = :id", { id: broken.id });
+
+    expect(repositories.outbox.findEvent(kept.id)).toEqual(kept);
+    expect(repositories.outbox.findEvent(done.id)).toEqual(done);
+    expect(repositories.outbox.findEvent(broken.id)).toBeNull();
+    expect(repositories.outbox.findEvent("evt_unknown")).toBeNull();
+  });
+
   it("calls the append callback after every append", () => {
     const { db, clock, event } = setup();
     const appended: string[] = [];

@@ -8,6 +8,9 @@ import type {
   SyncStateRepository,
   TransactionRunner,
   UpdateLogRepository,
+  WebhookDeliveryRepository,
+  WebhookQueueRepository,
+  WebhookRepository,
 } from "../../../application/ports.js";
 import type { Database } from "../database.js";
 import { SqliteCnameRepository } from "./cnames.js";
@@ -17,6 +20,11 @@ import { SqliteOutboxRepository } from "./outbox.js";
 import { SqliteSettingsRepository } from "./settings.js";
 import { SqliteSyncStateRepository } from "./sync-state.js";
 import { SqliteUpdateLogRepository } from "./update-log.js";
+import {
+  SqliteWebhookDeliveryRepository,
+  SqliteWebhookQueueRepository,
+  SqliteWebhookRepository,
+} from "./webhooks.js";
 
 export interface Repositories extends TransactionRunner {
   readonly domains: DomainRepository;
@@ -26,6 +34,9 @@ export interface Repositories extends TransactionRunner {
   readonly outbox: OutboxRepository;
   readonly syncState: SyncStateRepository;
   readonly settings: SettingsRepository;
+  readonly webhooks: WebhookRepository;
+  readonly webhookDeliveries: WebhookDeliveryRepository;
+  readonly webhookQueue: WebhookQueueRepository;
 }
 
 export interface RepositoryOptions {
@@ -47,5 +58,8 @@ export function createRepositories(
     outbox: new SqliteOutboxRepository(db, clock, options.onEventAppended),
     syncState: new SqliteSyncStateRepository(db, clock),
     settings: new SqliteSettingsRepository(db),
+    webhooks: new SqliteWebhookRepository(db, clock),
+    webhookDeliveries: new SqliteWebhookDeliveryRepository(db, clock),
+    webhookQueue: new SqliteWebhookQueueRepository(db, clock),
   };
 }

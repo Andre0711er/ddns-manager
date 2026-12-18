@@ -9,7 +9,7 @@ It replaces a [docker-ddns-server](https://github.com/benjaminbear/docker-ddns-s
 - Event-driven sync to Hetzner Cloud DNS, plus signed webhooks on every change
 - Fully unit-tested, with coverage gates enforced in CI
 
-> **Status:** milestones M0–M4 are done (foundation, domain core, persistence, update API, DNS sync to Hetzner). Webhooks follow in M5.
+> **Status:** milestones M0–M5 are done (foundation, domain core, persistence, update API, DNS sync to Hetzner, webhooks). Users and authentication follow in M6.
 > The DynDNS features follow in the next milestones, see the [implementation plan](docs/IMPLEMENTATION_PLAN.md).
 
 ## Quick start
@@ -51,6 +51,8 @@ All settings are environment variables. Each one can also be read from a file (D
 | `DDNS_ALLOW_QUERY_CREDENTIALS` | `false` | Also accept `username`/`password` query parameters for clients without Basic Auth |
 | `DDNS_PROVIDER_MODE` | `live` | `live` writes to the DNS providers; `dry-run` only logs the changes it would make (shadow operation) |
 | `DDNS_HETZNER_API_TOKEN` | – | Hetzner Cloud API token with write access to the DNS zones; best passed as `DDNS_HETZNER_API_TOKEN_FILE` |
+| `DDNS_APP_SECRET` | – | At least 32 random characters; key for encrypting stored secrets. Required for webhooks; best passed as `DDNS_APP_SECRET_FILE` |
+| `DDNS_WEBHOOK_ALLOWED_TARGETS` | – | Comma-separated IPs/CIDR ranges that webhooks may reach although they are private, or over plain HTTP (e.g. an internal n8n) |
 | `DDNS_RECONCILE_INTERVAL` | `1h` | How often every zone is compared with the provider (`15m`, `1h`, `1d`, …, between `1m` and `7d`); `0` turns it off |
 
 In the Docker image, `data/` points to the `/data` volume.
@@ -79,6 +81,10 @@ Every change (a new address from the update API, later also admin changes) is wr
 - **Only own records:** the application only touches record sets it manages: those its hosts and CNAMEs need, plus those it wrote before. Other records in the zone are never changed. New record sets get the label `managed-by: ddns-manager`.
 - **Name mapping:** each domain names its zone, e.g. domain `dyndns.example.com` in zone `example.com` gives the record `home.dyndns` for host `home`. If the domain allows wildcards, every host and CNAME also gets `*.<name>`.
 
+## Webhooks
+
+Endpoints receive the events they subscribe to as signed `POST` requests following the [Standard Webhooks](https://www.standardwebhooks.com) specification, with retries and a delivery log. Private targets and plain HTTP are blocked unless allowed by `DDNS_WEBHOOK_ALLOWED_TARGETS`. Details, payloads and an example receiver: [docs/WEBHOOKS.md](docs/WEBHOOKS.md). Endpoints are managed in the admin UI (M7).
+
 Further variables are added with the milestones that need them; the full list is in the [concept](docs/CONCEPT.md#311-configuration).
 
 ## Development
@@ -97,6 +103,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for conventions.
 
 - [Concept](docs/CONCEPT.md) – analysis of the current system, architecture, data model, security, testing strategy
 - [Implementation plan](docs/IMPLEMENTATION_PLAN.md) – milestones, migration and cutover, risks, open decisions
+- [Webhooks](docs/WEBHOOKS.md) – events, delivery, signature verification with an example receiver, SSRF protection
 
 ## License
 

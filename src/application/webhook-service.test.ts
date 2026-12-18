@@ -185,7 +185,7 @@ describe("WebhookService management", () => {
         eventTypes: ["host.ip_changed"],
         ...input,
       }),
-    ).toThrow(new ValidationError(message));
+    ).toThrow(expect.objectContaining({ name: "ValidationError", message }));
     expect(service.list(SYSTEM)).toEqual([]);
   });
 
@@ -650,5 +650,12 @@ describe("WebhookService authorization and audit", () => {
     expect(text).not.toContain("secret-token");
     expect(text).not.toContain("other-token");
     expect(text).not.toContain(secret);
+  });
+});
+
+describe("WebhookService.canStoreSecrets", () => {
+  it("tells whether DDNS_APP_SECRET is set", () => {
+    expect(setup().service.canStoreSecrets).toBe(true);
+    expect(setup({ withSecretBox: false }).service.canStoreSecrets).toBe(false);
   });
 });

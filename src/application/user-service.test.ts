@@ -304,3 +304,19 @@ describe("UserService.delete", () => {
     expect(repositories.users.countActiveAdmins()).toBe(1);
   });
 });
+
+describe("UserService.auditLog", () => {
+  it("pages through the audit log for administrators only", async () => {
+    const { service, make, actorFor } = setup();
+    const admin = await make("admin", "admin");
+    const user = await make("operator");
+
+    expect(service.auditLog(actorFor(admin), { limit: 1, offset: 0 })).toEqual([
+      expect.objectContaining({ action: "user.created", entityId: String(user.id) }),
+    ]);
+    expect(service.auditLog(SYSTEM, { limit: 10, offset: 1 })).toHaveLength(1);
+    expect(() => service.auditLog(actorFor(user), { limit: 10, offset: 0 })).toThrow(
+      ForbiddenError,
+    );
+  });
+});

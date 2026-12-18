@@ -3,7 +3,7 @@
  * password, delete. New and reset accounts get a generated password that must
  * be changed at the next login. Every change is recorded in the audit log.
  */
-import type { User } from "../domain/entities.js";
+import type { AuditEntry, User } from "../domain/entities.js";
 import { normalizeEmail, normalizeUsername, ROLES, type Role } from "../domain/users.js";
 import { type Actor, audit, diffFields, requireAdmin } from "./actor.js";
 import { NotFoundError, ValidationError } from "./errors.js";
@@ -55,6 +55,12 @@ export class UserService {
   list(actor: Actor): User[] {
     requireAdmin(actor);
     return this.#deps.repositories.users.list();
+  }
+
+  /** Audit entries, newest first. @throws ForbiddenError (admins only) */
+  auditLog(actor: Actor, page: { readonly limit: number; readonly offset: number }): AuditEntry[] {
+    requireAdmin(actor);
+    return this.#deps.repositories.auditLog.list(page);
   }
 
   /** @throws ForbiddenError, NotFoundError */

@@ -2,13 +2,17 @@ import type { Hono } from "hono";
 import { AuthService, type LoginLimits } from "../../src/application/auth-service.js";
 import { DomainService } from "../../src/application/domain-service.js";
 import { HostService } from "../../src/application/host-service.js";
+import type { WebhookRequest, WebhookResponse } from "../../src/application/ports.js";
 import { UserService } from "../../src/application/user-service.js";
+import { WebhookService } from "../../src/application/webhook-service.js";
 import type { Role } from "../../src/domain/users.js";
+import { createSecretBox } from "../../src/infrastructure/crypto/secret-box.js";
 import { tokenService } from "../../src/infrastructure/crypto/tokens.js";
 import { createApp } from "../../src/web/app.js";
 import { createAssetRoutes, loadAssets } from "../../src/web/assets.js";
 import { createAdminRoutes } from "../../src/web/routes/admin.js";
 import { createAuthRoutes } from "../../src/web/routes/auth.js";
+import { createManageRoutes } from "../../src/web/routes/manage.js";
 import { sessionCookieName } from "../../src/web/session.js";
 import { createUi } from "../../src/web/ui.js";
 import { createTestDatabase } from "./database.js";
@@ -25,7 +29,11 @@ const assets = loadAssets();
  * The whole web UI on an in-memory database, with helpers to sign in and to
  * send form posts like a browser on the same origin.
  */
-export async function createWebTest({ secure = true, limits = {} as Partial<LoginLimits> } = {}) {
+export async function createWebTest({
+  secure = true,
+  limits = {} as Partial<LoginLimits>,
+  withAppSecret = true,
+} = {}) {
   const test = createTestDatabase();
   const { logger, entries } = createTestLogger();
   const auth = new AuthService({
@@ -58,6 +66,25 @@ export async function createWebTest({ secure = true, limits = {} as Partial<Logi
     clock: test.clock,
     logger,
   });
+  const sent: WebhookRequest[] = [];
+  const replies: (WebhookResponse | Error)[] = [];
+  const webhooks = new WebhookService({
+    repositories: test.repositories,
+    sender: {
+      checkUrl: (url) => (url.startsWith("https://") ? null : "only https in tests"),
+      async send(request) {
+        sent.push(request);
+        const reply = replies.shift() ?? { status: 200, durationMs: 5, excerpt: "ok" };
+        if (reply instanceof Error) throw reply;
+        return reply;
+      },
+    },
+    secretBox: withAppSecret ? createSecretBox("x".repeat(32)) : null,
+    newSecret: () => `whsec_test${++secrets}`,
+    clock: test.clock,
+    newId: () => `01JFQ7Z3K2M8X4N6P9R1S${String(++ids).padStart(5, "0")}`,
+    logger,
+  });
   const ui = createUi({
     auth,
     assets,
@@ -71,6 +98,13 @@ export async function createWebTest({ secure = true, limits = {} as Partial<Logi
     routes: [
       createAssetRoutes(assets),
       createAuthRoutes({ auth, ui, secureCookies: secure, sessionMaxAgeMs: 43_200_000 }),
+      createManageRoutes({
+        ui,
+        auth,
+        users,
+        webhooks,
+        settings: [{ title: "Service", items: [{ label: "Public URL", value: ORIGIN }] }],
+      }),
       createAdminRoutes({ ui, hosts, domains, users, baseUrl: ORIGIN }),
     ],
   });
@@ -116,6 +150,11 @@ export async function createWebTest({ secure = true, limits = {} as Partial<Logi
     hosts,
     domains,
     users,
+    webhooks,
+    /** Requests the fake webhook sender received. */
+    sent,
+    /** Answers the fake webhook sender gives next. */
+    reply: (...next: (WebhookResponse | Error)[]) => replies.push(...next),
     ui,
     assets,
     post,

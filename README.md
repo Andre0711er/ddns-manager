@@ -9,7 +9,7 @@ It replaces a [docker-ddns-server](https://github.com/benjaminbear/docker-ddns-s
 - Event-driven sync to Hetzner Cloud DNS, plus signed webhooks on every change
 - Fully unit-tested, with coverage gates enforced in CI
 
-> **Status:** milestones M0–M6 and the first half of M7 are done (foundation, domain core, persistence, update API, DNS sync to Hetzner, webhooks, users and sign-in, admin UI for hosts, CNAMEs, domains and the update log). The remaining admin pages follow in M7b.
+> **Status:** milestones M0–M7 are done (foundation, domain core, persistence, update API, DNS sync to Hetzner, webhooks, users and sign-in, admin UI). Migration and deployment on srv5 follow in M8.
 > The DynDNS features follow in the next milestones, see the [implementation plan](docs/IMPLEMENTATION_PLAN.md).
 
 ## Quick start
@@ -86,7 +86,7 @@ Every change (a new address from the update API, later also admin changes) is wr
 
 ## Web UI
 
-Sign in at `/` with an account (see below). The UI shows a dashboard, the hosts with their addresses, DNS records and update log, CNAMEs, domains (admins) and the update log. A new host or a new update secret is shown exactly once, together with ready-to-use configurations for curl, FRITZ!Box, ddclient and inadyn.
+Sign in at `/` with an account (see below). The UI shows a dashboard, the hosts with their addresses, DNS records and update log, CNAMEs and the update log; administrators also manage domains, webhooks (with delivery log and test events) and users, and see the audit log and the settings in effect. Every user can see and end their sessions on the profile page. A new host or a new update secret is shown exactly once, together with ready-to-use configurations for curl, FRITZ!Box, ddclient and inadyn.
 
 The UI is server-rendered HTML with [htmx](https://htmx.org) 4 (self-hosted, pinned) and works without JavaScript; with it, navigation and forms update in place. A strict Content Security Policy allows no inline scripts or styles.
 
@@ -102,7 +102,7 @@ The command prints a temporary password that must be changed at the first sign-i
 
 ## Webhooks
 
-Endpoints receive the events they subscribe to as signed `POST` requests following the [Standard Webhooks](https://www.standardwebhooks.com) specification, with retries and a delivery log. Private targets and plain HTTP are blocked unless allowed by `DDNS_WEBHOOK_ALLOWED_TARGETS`. Details, payloads and an example receiver: [docs/WEBHOOKS.md](docs/WEBHOOKS.md). Endpoints are managed in the admin UI (M7).
+Endpoints receive the events they subscribe to as signed `POST` requests following the [Standard Webhooks](https://www.standardwebhooks.com) specification, with retries and a delivery log. Private targets and plain HTTP are blocked unless allowed by `DDNS_WEBHOOK_ALLOWED_TARGETS`. Details, payloads and an example receiver: [docs/WEBHOOKS.md](docs/WEBHOOKS.md). Endpoints are managed in the admin UI under Webhooks.
 
 Further variables are added with the milestones that need them; the full list is in the [concept](docs/CONCEPT.md#311-configuration).
 

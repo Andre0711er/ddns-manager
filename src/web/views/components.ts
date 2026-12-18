@@ -148,6 +148,7 @@ export function postButton({
   label,
   confirm,
   kind = "neutral",
+  fields = {},
 }: {
   readonly action: string;
   readonly csrfToken: string;
@@ -155,8 +156,14 @@ export function postButton({
   /** Asked before the post is sent (htmx; without JavaScript the post goes through directly). */
   readonly confirm: string;
   readonly kind?: "neutral" | "danger" | "primary";
+  /** Further hidden fields sent with the post. */
+  readonly fields?: Readonly<Record<string, string>>;
 }): SafeHtml {
-  return html`<form class="inline" method="post" action="${action}" hx-confirm="${confirm}">${csrfInput(csrfToken)}<button type="submit"${kind === "neutral" ? "" : html` class="${kind}"`}>${label}</button></form>`;
+  return html`<form class="inline" method="post" action="${action}" hx-confirm="${confirm}">${csrfInput(csrfToken)}${Object.entries(
+    fields,
+  ).map(
+    ([name, value]) => html`<input type="hidden" name="${name}" value="${value}">`,
+  )}<button type="submit"${kind === "neutral" ? "" : html` class="${kind}"`}>${label}</button></form>`;
 }
 
 export function emptyState(text: string): SafeHtml {

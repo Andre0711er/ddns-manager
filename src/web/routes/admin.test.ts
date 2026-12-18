@@ -672,11 +672,11 @@ describe("form details", () => {
     expect(hosts.listCnames(SYSTEM)[0]?.ttl).toBe(300);
   });
 
-  it("marks the password page in the menu", async () => {
+  it("marks the profile in the menu on the password page", async () => {
     const { browser } = await setup();
 
     expect(await text(await browser.get("/account/password"))).toContain(
-      '<a href="/account/password" aria-current="page">Password</a>',
+      '<a href="/account" aria-current="page">Profile</a>',
     );
   });
 });

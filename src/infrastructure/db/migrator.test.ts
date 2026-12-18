@@ -89,6 +89,7 @@ describe("migrate", () => {
       "initial",
       "sync-state-zone",
       "webhook-queue",
+      "audit-username",
     ]);
     expect(tables(db)).toEqual([
       "audit_log",
@@ -108,5 +109,23 @@ describe("migrate", () => {
       "webhooks",
     ]);
     expect(db.all("PRAGMA foreign_key_check")).toEqual([]);
+  });
+
+  it("fills in the user names of existing audit entries (migration 4)", () => {
+    const db = memory();
+    migrate(db, MIGRATIONS.slice(0, 3), now);
+    db.exec(`
+INSERT INTO users (id, username, password_hash, role, must_change_password, created_at, updated_at)
+VALUES (1, 'admin', '$x', 'admin', 0, 'T', 'T');
+INSERT INTO audit_log (user_id, action, entity, at) VALUES (1, 'auth.login', 'user', 'T');
+INSERT INTO audit_log (user_id, action, entity, at) VALUES (NULL, 'user.created', 'user', 'T');
+`);
+
+    migrate(db, MIGRATIONS, now);
+
+    expect(db.all("SELECT user_id, username FROM audit_log ORDER BY id")).toEqual([
+      { user_id: 1, username: "admin" },
+      { user_id: null, username: null },
+    ]);
   });
 });

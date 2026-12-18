@@ -23,7 +23,17 @@ import { html, type SafeHtml } from "./views/html.js";
 export const MAX_FORM_BYTES = 16 * 1024;
 const FLASH_COOKIE = "ddns_flash";
 
-export type NavKey = "dashboard" | "hosts" | "cnames" | "domains" | "updates" | "account";
+export type NavKey =
+  | "dashboard"
+  | "hosts"
+  | "cnames"
+  | "domains"
+  | "updates"
+  | "webhooks"
+  | "users"
+  | "audit"
+  | "settings"
+  | "account";
 
 interface NavItem {
   readonly key: NavKey;
@@ -38,6 +48,10 @@ const NAV: readonly NavItem[] = [
   { key: "cnames", href: "/cnames", label: "CNAMEs" },
   { key: "domains", href: "/domains", label: "Domains", adminOnly: true },
   { key: "updates", href: "/updates", label: "Update log" },
+  { key: "webhooks", href: "/webhooks", label: "Webhooks", adminOnly: true },
+  { key: "users", href: "/users", label: "Users", adminOnly: true },
+  { key: "audit", href: "/audit", label: "Audit log", adminOnly: true },
+  { key: "settings", href: "/settings", label: "Settings", adminOnly: true },
 ];
 
 export interface PageOptions {
@@ -104,7 +118,7 @@ ${
             html`<li><a href="${item.href}"${item.key === page.active ? html` aria-current="page"` : ""}>${item.label}</a></li>`,
         )}</ul></nav>
 <div class="account"><span class="hide-small">${user.username}</span>
-<a href="/account/password"${page.active === "account" ? html` aria-current="page"` : ""}>Password</a>
+<a href="/account"${page.active === "account" ? html` aria-current="page"` : ""}>Profile</a>
 <form class="inline" method="post" action="/logout" hx-boost="false"><input type="hidden" name="_csrf" value="${csrfToken}"><button type="submit" class="link">Sign out</button></form></div>`
 }
 </header>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loginPage, page, passwordPage } from "./auth-pages.js";
+import { loginBody, passwordBody } from "./auth-pages.js";
 import { escapeHtml, html, SafeHtml } from "./html.js";
 
 describe("html", () => {
@@ -24,17 +24,27 @@ describe("html", () => {
 
 describe("auth pages", () => {
   it("escape what the user typed", () => {
-    const body = loginPage({ login: '"><script>alert(1)</script>', error: "<b>x</b>" });
+    const body = loginBody({
+      values: { login: '"><script>alert(1)</script>' },
+      errors: {},
+      formError: "<b>x</b>",
+    }).value;
 
     expect(body).not.toContain("<script>alert");
     expect(body).toContain("&quot;&gt;&lt;script&gt;");
-    expect(body).toContain('<p role="alert">&lt;b&gt;x&lt;/b&gt;</p>');
+    expect(body).toContain('<div class="notice danger" role="alert">&lt;b&gt;x&lt;/b&gt;</div>');
   });
 
-  it("carry the CSRF token in the password form", () => {
-    expect(passwordPage({ csrfToken: "t<k>", forced: false })).toContain(
-      '<input type="hidden" name="_csrf" value="t&lt;k&gt;">',
-    );
-    expect(page("A & B", html`<p>x</p>`)).toContain("<title>A &amp; B · ddns-manager</title>");
+  it("carry the CSRF token and never echo passwords", () => {
+    const body = passwordBody({
+      csrfToken: "t<k>",
+      forced: false,
+      form: { values: { current: "secret", password: "other" }, errors: {} },
+    }).value;
+
+    expect(body).toContain('<input type="hidden" name="_csrf" value="t&lt;k&gt;">');
+    expect(body).not.toContain("secret");
+    expect(body).not.toContain("Please choose your own password");
+    expect(loginBody({ values: { password: "typed" }, errors: {} }).value).not.toContain("typed");
   });
 });

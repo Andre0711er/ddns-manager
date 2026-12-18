@@ -1,132 +1,107 @@
-/** Sign-in, sign-out, password change and the start page of the web UI. */
-import { type Context, Hono } from "hono";
-import { bodyLimit } from "hono/body-limit";
-import { type Authenticated, type AuthService, actorOf } from "../../application/auth-service.js";
+/** Sign-in, sign-out and password change. */
+import { Hono } from "hono";
+import type { AuthService } from "../../application/auth-service.js";
 import { ValidationError } from "../../application/errors.js";
-import {
-  clearSessionCookie,
-  csrfProtection,
-  readSessionToken,
-  requireLogin,
-  type SessionOptions,
-  sessionMiddleware,
-  setSessionCookie,
-  type WebEnv,
-} from "../session.js";
-import { homePage, loginPage, passwordPage } from "../views/auth-pages.js";
+import { clearSessionCookie, readSessionToken, setSessionCookie, type WebEnv } from "../session.js";
+import { formValues, type Ui } from "../ui.js";
+import { loginBody, passwordBody } from "../views/auth-pages.js";
 
-export interface AuthRouteOptions extends SessionOptions {
+export interface AuthRouteOptions {
   readonly auth: AuthService;
-  /** Public origin, e.g. `https://dyndns.example.com`; requests must come from it. */
-  readonly origin: string;
+  readonly ui: Ui;
+  /** True when the public URL is HTTPS: the cookie is then `Secure` and `__Host-`. */
+  readonly secureCookies: boolean;
   readonly sessionMaxAgeMs: number;
 }
 
-/** Largest accepted form body. */
-export const MAX_FORM_BYTES = 16 * 1024;
-
-/** The signed-in user; only for handlers behind `requireLogin`. */
-const signedInUser = (c: Context<WebEnv>): Authenticated => c.get("auth") as Authenticated;
-
-const field = (body: Record<string, unknown>, name: string): string => {
-  const value = body[name];
-  return typeof value === "string" ? value : "";
-};
-
-export function createAuthRoutes(options: AuthRouteOptions): Hono<WebEnv> {
+export function createAuthRoutes({
+  auth,
+  ui,
+  secureCookies,
+  sessionMaxAgeMs,
+}: AuthRouteOptions): Hono<WebEnv> {
   const app = new Hono<WebEnv>();
-  const session = sessionMiddleware(options);
-  const csrf = csrfProtection(options.origin);
-  const signedIn = requireLogin();
-  const secure = options.secureCookies;
-  // Form posts are small; anything larger is refused before it is read into memory.
-  const small = bodyLimit({
-    maxSize: MAX_FORM_BYTES,
-    onError: (c) => c.text("Payload Too Large", 413),
-  });
-  const noStore = (c: { header: (name: string, value: string) => void }) =>
-    c.header("Cache-Control", "no-store");
 
-  app.get("/login", session, (c) => {
+  app.get("/login", ...ui.open, (c) => {
     if (c.get("auth") !== null) {
       return c.redirect("/", 303);
     }
-    noStore(c);
-    return c.html(loginPage());
+    return ui.render(c, { title: "Sign in", body: loginBody(), narrow: true });
   });
 
-  app.post("/login", small, session, csrf, async (c) => {
-    noStore(c);
-    const body = await c.req.parseBody();
-    const login = field(body, "login");
-    const result = await options.auth.login({
+  app.post("/login", ...ui.openMutate, async (c) => {
+    const values = await formValues(c);
+    const login = values["login"] ?? "";
+    const result = await auth.login({
       login,
-      password: field(body, "password"),
+      password: values["password"] ?? "",
       ip: c.get("clientIp"),
       userAgent: c.req.header("user-agent") ?? null,
     });
     if (!result.ok) {
+      const form = { values: { login }, errors: {} };
       if (result.reason === "rate_limited") {
         c.header("Retry-After", String(Math.ceil(result.retryAfterMs / 1000)));
-        return c.html(
-          loginPage({ error: "Too many attempts. Please try again later.", login }),
-          429,
-        );
+        return ui.render(c, {
+          title: "Sign in",
+          narrow: true,
+          status: 429,
+          body: loginBody({ ...form, formError: "Too many attempts. Please try again later." }),
+        });
       }
-      return c.html(loginPage({ error: "Invalid username or password.", login }), 401);
+      return ui.render(c, {
+        title: "Sign in",
+        narrow: true,
+        status: 401,
+        body: loginBody({ ...form, formError: "Invalid username or password." }),
+      });
     }
     // A session from before the login never survives it (session fixation).
     const previous = c.get("auth");
     if (previous !== null) {
-      options.auth.logout(readSessionToken(c, secure), actorOf(previous, c.get("clientIp")));
+      auth.logout(readSessionToken(c, secureCookies), ui.actor(c));
     }
-    setSessionCookie(c, result.token, secure, options.sessionMaxAgeMs);
+    setSessionCookie(c, result.token, secureCookies, sessionMaxAgeMs);
     return c.redirect(result.user.mustChangePassword ? "/account/password" : "/", 303);
   });
 
-  app.post("/logout", small, session, csrf, signedIn, (c) => {
-    options.auth.logout(readSessionToken(c, secure), actorOf(signedInUser(c), c.get("clientIp")));
-    clearSessionCookie(c, secure);
+  app.post("/logout", ...ui.mutate, (c) => {
+    auth.logout(readSessionToken(c, secureCookies), ui.actor(c));
+    clearSessionCookie(c, secureCookies);
     return c.redirect("/login", 303);
   });
 
-  app.get("/account/password", session, signedIn, (c) => {
-    noStore(c);
-    const auth = signedInUser(c);
-    return c.html(
-      passwordPage({ csrfToken: auth.session.csrfToken, forced: auth.user.mustChangePassword }),
-    );
+  app.get("/account/password", ...ui.view, (c) => {
+    const { session, user } = ui.auth(c);
+    return ui.render(c, {
+      title: "Change password",
+      active: "account",
+      narrow: true,
+      body: passwordBody({ csrfToken: session.csrfToken, forced: user.mustChangePassword }),
+    });
   });
 
-  app.post("/account/password", small, session, csrf, signedIn, async (c) => {
-    noStore(c);
-    const auth = signedInUser(c);
-    const body = await c.req.parseBody();
+  app.post("/account/password", ...ui.mutate, async (c) => {
+    const signedIn = ui.auth(c);
+    const values = await formValues(c);
     try {
-      await options.auth.changePassword(
-        auth,
-        field(body, "current"),
-        field(body, "password"),
-        c.get("clientIp"),
-      );
+      const { current = "", password = "" } = values;
+      await auth.changePassword(signedIn, current, password, c.get("clientIp"));
     } catch (error) {
       if (!(error instanceof ValidationError)) throw error;
-      return c.html(
-        passwordPage({
-          csrfToken: auth.session.csrfToken,
-          forced: auth.user.mustChangePassword,
-          error: error.message,
+      return ui.render(c, {
+        title: "Change password",
+        active: "account",
+        narrow: true,
+        status: 422,
+        body: passwordBody({
+          csrfToken: signedIn.session.csrfToken,
+          forced: signedIn.user.mustChangePassword,
+          form: { values: {}, errors: {}, formError: error.message },
         }),
-        422,
-      );
+      });
     }
-    return c.redirect("/", 303);
-  });
-
-  app.get("/", session, signedIn, (c) => {
-    noStore(c);
-    const auth = signedInUser(c);
-    return c.html(homePage({ user: auth.user, csrfToken: auth.session.csrfToken }));
+    return ui.redirect(c, "/", "Your password was changed.");
   });
 
   return app;

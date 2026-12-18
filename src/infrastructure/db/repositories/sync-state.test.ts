@@ -176,4 +176,16 @@ describe("SqliteSyncStateRepository", () => {
     expect(repositories.syncState.listZones("hetzner")).toEqual(["example.com", "example.org"]);
     expect(repositories.syncState.listZones("dry-run")).toEqual(["example.com"]);
   });
+
+  it("stops tracking a name at one provider", () => {
+    const { repositories } = createTestDatabase();
+    repositories.syncState.setDesired(key, ZONE, "a");
+    repositories.syncState.setDesired({ ...key, recordType: "AAAA" }, ZONE, "b");
+    repositories.syncState.setDesired({ ...key, provider: "dry-run" }, ZONE, "c");
+
+    expect(repositories.syncState.untrack("hetzner", key.recordName)).toBe(2);
+    expect(repositories.syncState.listByName(key.recordName).map((s) => s.provider)).toEqual([
+      "dry-run",
+    ]);
+  });
 });

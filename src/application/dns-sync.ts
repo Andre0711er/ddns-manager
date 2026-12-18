@@ -156,7 +156,9 @@ export class DnsSyncService {
 
   /** Brings the records of every name the event touched in line with the database. */
   async syncEvent(event: AnyDomainEvent, signal?: AbortSignal): Promise<void> {
-    for (const fqdn of affectedNames(event)) {
+    const names =
+      event.type === "domain.updated" ? this.#namesOf(event.data.fqdn) : affectedNames(event);
+    for (const fqdn of names) {
       await this.syncName(fqdn, signal);
     }
   }
@@ -346,6 +348,18 @@ export class DnsSyncService {
     }
     const all = [...tasks.values()];
     return [...all.filter((t) => t.recordSet === null), ...all.filter((t) => t.recordSet !== null)];
+  }
+
+  /** Names of the hosts and CNAMEs of a domain. */
+  #namesOf(domainFqdn: string): string[] {
+    const { domains, hosts, cnames } = this.#deps.repositories;
+    const domain = domains.findByFqdn(domainFqdn);
+    if (domain === null) {
+      return [];
+    }
+    return [...hosts.list(), ...cnames.list()]
+      .filter((entry) => entry.domainId === domain.id)
+      .map((entry) => entry.fqdn);
   }
 
   #eventContext() {

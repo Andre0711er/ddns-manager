@@ -80,24 +80,23 @@ describe("bootstrap", () => {
     });
 
     try {
-      const domain = app.repositories.domains.create({
+      const domain = app.domains.create(SYSTEM, {
         fqdn: "dyndns.example.com",
         provider: "hetzner",
         zone: "example.com",
         defaultTtl: 60,
         allowWildcard: false,
       });
-      app.repositories.hosts.create({
+      const { secret } = await app.hosts.create(SYSTEM, {
         domainId: domain.id,
         hostname: "home",
-        ttl: 60,
         updateUsername: "home-user",
-        updateSecretHash: await fastHasher.hash("s3cret"),
       });
+      expect(secret).toMatch(/^[0-9A-Za-z]{32}$/);
       const update = () =>
         fetch(`http://127.0.0.1:${app.address.port}/nic/update?hostname=home.dyndns.example.com`, {
           headers: {
-            authorization: `Basic ${Buffer.from("home-user:s3cret").toString("base64")}`,
+            authorization: `Basic ${Buffer.from(`home-user:${secret}`).toString("base64")}`,
             "x-forwarded-for": "9.9.9.9",
           },
         });

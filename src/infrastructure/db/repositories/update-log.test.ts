@@ -81,4 +81,35 @@ describe("SqliteUpdateLogRepository", () => {
     expect(repositories.updateLog.deleteBefore("2026-12-18T09:00:01.000Z")).toBe(1);
     expect(repositories.updateLog.listRecent({ limit: 10 })).toHaveLength(1);
   });
+
+  it("filters by hosts and result and pages by id", () => {
+    const { repositories } = createTestDatabase();
+    const a = seedHost(repositories);
+    const b = seedHost(repositories);
+    const entry = (hostId: number | null, result: "good" | "badauth") =>
+      repositories.updateLog.append({
+        hostId,
+        result,
+        message: "",
+        sentIpv4: null,
+        sentIpv6: null,
+        callerIp: null,
+        userAgent: null,
+      }).id;
+    const ids = [
+      entry(a.id, "good"),
+      entry(b.id, "good"),
+      entry(null, "badauth"),
+      entry(a.id, "badauth"),
+    ] as [number, number, number, number];
+    const list = (query: Parameters<typeof repositories.updateLog.listRecent>[0]) =>
+      repositories.updateLog.listRecent(query).map((e) => e.id);
+
+    expect(list({ limit: 10 })).toEqual([...ids].reverse());
+    expect(list({ limit: 10, hostIds: [a.id] })).toEqual([ids[3], ids[0]]);
+    expect(list({ limit: 10, hostIds: [] })).toEqual([]);
+    expect(list({ limit: 10, result: "badauth" })).toEqual([ids[3], ids[2]]);
+    expect(list({ limit: 10, hostId: b.id })).toEqual([ids[1]]);
+    expect(list({ limit: 2, beforeId: ids[3] })).toEqual([ids[2], ids[1]]);
+  });
 });

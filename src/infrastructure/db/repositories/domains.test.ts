@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createTestDatabase, seedDomain, seedHost } from "../../../../test/helpers/database.js";
-import { DuplicateError, InUseError } from "../../../application/errors.js";
+import { DuplicateError, InUseError, NotFoundError } from "../../../application/errors.js";
 import { ConstraintError } from "../database.js";
 
 describe("SqliteDomainRepository", () => {
@@ -78,5 +78,27 @@ describe("SqliteDomainRepository", () => {
     expect(() => repositories.domains.delete(used.id)).toThrow(
       new InUseError("the domain still has hosts or CNAMEs"),
     );
+  });
+
+  it("updates provider, default TTL and wildcards", () => {
+    const { repositories, clock } = createTestDatabase();
+    const domain = repositories.domains.create({
+      fqdn: "dyndns.example.com",
+      provider: "hetzner",
+      zone: "example.com",
+      defaultTtl: 60,
+      allowWildcard: false,
+    });
+    clock.advance(1000);
+
+    expect(repositories.domains.update(domain.id, { allowWildcard: true })).toEqual({
+      ...domain,
+      allowWildcard: true,
+      updatedAt: "2026-12-18T09:00:01.000Z",
+    });
+    expect(
+      repositories.domains.update(domain.id, { provider: "dry-run", defaultTtl: 300 }),
+    ).toMatchObject({ provider: "dry-run", defaultTtl: 300, allowWildcard: true });
+    expect(() => repositories.domains.update(99, {})).toThrow(NotFoundError);
   });
 });

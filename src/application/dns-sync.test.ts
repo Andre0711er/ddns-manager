@@ -625,3 +625,35 @@ describe("DnsSyncService.reconcile", () => {
     expect(order).toEqual(["upsert start", "upsert end", "list"]);
   });
 });
+
+describe("DnsSyncService domain events", () => {
+  it("syncs every host and CNAME of an updated domain", async () => {
+    const { repositories, hetzner, service, context } = setup();
+    const domain = seedDomain(repositories);
+    const home = seedHost(repositories, {
+      domainId: domain.id,
+      hostname: "home",
+      ipv4: ip("9.9.9.9"),
+    });
+    repositories.cnames.create({
+      domainId: domain.id,
+      hostname: "www",
+      targetHostId: home.id,
+      ttl: 60,
+    });
+    const event = (fqdn: string) =>
+      createEvent(
+        "domain.updated",
+        { fqdn, changes: { allowWildcard: { old: false, new: true } }, actor: { type: "system" } },
+        context,
+      );
+
+    await service.syncEvent(event(domain.fqdn));
+    await service.syncEvent(event("unknown.example.com"));
+
+    expect(hetzner.state(ZONE).map((set) => `${set.name} ${set.type}`)).toEqual([
+      `${HOME} A`,
+      `www.dyndns.example.com CNAME`,
+    ]);
+  });
+});

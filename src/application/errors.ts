@@ -68,8 +68,12 @@ export class ForbiddenError extends Error {
 
 /** A value the caller supplied is not acceptable; the message says why. */
 export class ValidationError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
+  /** The input field the message belongs to, for forms; `undefined` for the form as a whole. */
+  readonly field: string | undefined;
+
+  constructor(message: string, options: ErrorOptions & { readonly field?: string } = {}) {
     super(message, options);
     this.name = "ValidationError";
+    this.field = options.field;
   }
 }

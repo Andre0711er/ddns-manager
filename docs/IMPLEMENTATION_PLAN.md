@@ -159,14 +159,29 @@ Notes:
 
 ### M7 – Admin UI (htmx 4)
 
-- [ ] htmx 4.0.x self-hosted (pinned version, SRI), meta configuration, CSP-compliant
-- [ ] Design system (CSS variables, light/dark, responsive, focus styles), layout, navigation, toasts
-- [ ] Partial vs. full-page rendering via `HX-Request-Type`, `Vary: HX-Request`
-- [ ] Pages: login, dashboard, hosts (list/detail/form), CNAMEs, domains, update log, webhooks, users, audit log, profile, settings
-- [ ] Inline validation (HTTP 422 + form partial), deletion via `hx-delete` with confirmation
-- [ ] Config snippets (curl dual-stack, FRITZ!Box, ddclient, inadyn) with one-time secret display
+M7 is split in two pull requests: **M7a** (foundation and the DynDNS pages) and **M7b** (the remaining pages).
+
+- [x] htmx 4.0.2 self-hosted (pinned, served with a content hash and SRI), meta configuration, CSP-compliant (no inline scripts or styles, `includeIndicatorCSS:false`, no `hx-on`/`js:`)
+- [x] Design system (CSS variables, light/dark via `prefers-color-scheme`, responsive, visible focus, skip link), layout, navigation, flash messages
+- [x] Full pages for every request (boosted navigation swaps the body), `Vary: HX-Request`; live search via `hx-select`
+- [x] Pages (M7a): login, password change, dashboard, hosts (list with live search, detail with records/sync state/updates, form), CNAMEs, domains, update log (filters, paging)
+- [ ] Pages (M7b): webhooks, users, audit log, profile (sessions), settings
+- [x] Inline validation (HTTP 422 with the form and errors at the fields); deletion via POST with `hx-confirm`
+- [x] Config snippets (curl dual-stack, FRITZ!Box, ddclient, inadyn) with one-time secret display and copy buttons
 - [ ] (M7b, optional) live updates via `hx-sse`
-- [ ] Tests: route and view tests, Playwright smoke, `npx htmx.org@4 upgrade-check` in CI
+- [x] Tests: route and view tests (including escaping and ARIA attributes), `upgrade-check` of htmx in CI
+- [ ] Playwright smoke test (moved to M9; the UI was checked by hand in a browser for M7a)
+
+Notes (M7a):
+
+- `DomainService` and `HostService` enforce the roles: admins manage everything; users see only the hosts they own and may change TTL, address families, description and the enabled state, and create a new update secret. Hosts of other users answer 404, not 403, so their existence does not leak.
+- Every host and CNAME change writes an outbox event (`host.*`, `cname.*`), so DNS and webhooks follow at once. Deleting a host also emits `cname.deleted` for its CNAMEs, which the database removes with it.
+- Views use the escaping `html` template tag instead of JSX: no build step, and every interpolation is escaped unless explicitly marked safe.
+- Deletion uses a POST form with `hx-confirm` instead of `hx-delete`, so it also works without JavaScript (without the confirmation then).
+- Sign-in and sign-out load full pages (`hx-boost="false"`), so the CSRF header on `<body>` is never left over from an old session.
+- Addresses are not edited in the UI; they come from the update API (and the import in M8).
+- Changing a domain's provider stops tracking its records at the old provider instead of deleting them there (switching to "dry run" must never wipe live DNS); the new `domain.updated` event then writes all records of the domain at the new provider.
+- Pages rendered in answer to a post (a new secret, a form with errors) send `HX-Push-Url: false`, so a reload never asks for a POST-only URL; unknown paths get an HTML 404 page in the browser.
 
 ### M8 – Migration and deployment
 

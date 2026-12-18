@@ -47,6 +47,7 @@ export interface AuditEntry {
 }
 
 export type DnsProviderName = "hetzner" | "dry-run";
+export const DNS_PROVIDER_NAMES: readonly DnsProviderName[] = ["hetzner", "dry-run"];
 
 export interface ManagedDomain {
   readonly id: number;

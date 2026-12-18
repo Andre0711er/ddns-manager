@@ -9,7 +9,7 @@ It replaces a [docker-ddns-server](https://github.com/benjaminbear/docker-ddns-s
 - Event-driven sync to Hetzner Cloud DNS, plus signed webhooks on every change
 - Fully unit-tested, with coverage gates enforced in CI
 
-> **Status:** milestones M0–M6 are done (foundation, domain core, persistence, update API, DNS sync to Hetzner, webhooks, users and sign-in). The admin UI follows in M7.
+> **Status:** milestones M0–M6 and the first half of M7 are done (foundation, domain core, persistence, update API, DNS sync to Hetzner, webhooks, users and sign-in, admin UI for hosts, CNAMEs, domains and the update log). The remaining admin pages follow in M7b.
 > The DynDNS features follow in the next milestones, see the [implementation plan](docs/IMPLEMENTATION_PLAN.md).
 
 ## Quick start
@@ -83,6 +83,12 @@ Every change (a new address from the update API, later also admin changes) is wr
 - **Reconciler:** every `DDNS_RECONCILE_INTERVAL` (and at startup), each zone is read with one list call and compared with the database. Differences are fixed; records that were in sync before and changed anyway are reported as `dns.drift_detected`.
 - **Only own records:** the application only touches record sets it manages: those its hosts and CNAMEs need, plus those it wrote before. Other records in the zone are never changed. New record sets get the label `managed-by: ddns-manager`.
 - **Name mapping:** each domain names its zone, e.g. domain `dyndns.example.com` in zone `example.com` gives the record `home.dyndns` for host `home`. If the domain allows wildcards, every host and CNAME also gets `*.<name>`.
+
+## Web UI
+
+Sign in at `/` with an account (see below). The UI shows a dashboard, the hosts with their addresses, DNS records and update log, CNAMEs, domains (admins) and the update log. A new host or a new update secret is shown exactly once, together with ready-to-use configurations for curl, FRITZ!Box, ddclient and inadyn.
+
+The UI is server-rendered HTML with [htmx](https://htmx.org) 4 (self-hosted, pinned) and works without JavaScript; with it, navigation and forms update in place. A strict Content Security Policy allows no inline scripts or styles.
 
 ## Users and sign-in
 

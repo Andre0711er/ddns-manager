@@ -1,4 +1,10 @@
-import type { Clock, DomainRepository, NewDomain } from "../../../application/ports.js";
+import { NotFoundError } from "../../../application/errors.js";
+import type {
+  Clock,
+  DomainChanges,
+  DomainRepository,
+  NewDomain,
+} from "../../../application/ports.js";
 import type { DnsProviderName, ManagedDomain } from "../../../domain/entities.js";
 import type { Database, SqlRow } from "../database.js";
 import { bool, flag, integer, isoNow, text, translateConstraints } from "./rows.js";
@@ -55,6 +61,25 @@ export class SqliteDomainRepository implements DomainRepository {
 
   list(): ManagedDomain[] {
     return this.db.all("SELECT * FROM domains ORDER BY fqdn").map(toDomain);
+  }
+
+  update(id: number, changes: DomainChanges): ManagedDomain {
+    const current = this.findById(id);
+    if (current === null) {
+      throw new NotFoundError(`domain ${id} does not exist`);
+    }
+    this.db.run(
+      `UPDATE domains SET provider = :provider, default_ttl = :ttl, allow_wildcard = :wildcard,
+         updated_at = :now WHERE id = :id`,
+      {
+        id,
+        provider: changes.provider ?? current.provider,
+        ttl: changes.defaultTtl ?? current.defaultTtl,
+        wildcard: flag(changes.allowWildcard ?? current.allowWildcard),
+        now: isoNow(this.clock),
+      },
+    );
+    return this.findById(id) as ManagedDomain;
   }
 
   delete(id: number): boolean {

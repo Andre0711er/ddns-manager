@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { AuthService } from "./application/auth-service.js";
 import { DnsSyncService } from "./application/dns-sync.js";
+import { DomainService } from "./application/domain-service.js";
+import { HostService, SECRET_LENGTH } from "./application/host-service.js";
 import {
   type Clock,
   type DnsProvider,
@@ -31,8 +33,11 @@ import { generateWebhookSecret } from "./infrastructure/webhooks/signature.js";
 import { startServer } from "./server.js";
 import { readVersion } from "./version.js";
 import { createApp } from "./web/app.js";
+import { createAssetRoutes, loadAssets } from "./web/assets.js";
+import { createAdminRoutes } from "./web/routes/admin.js";
 import { createAuthRoutes } from "./web/routes/auth.js";
 import { createUpdateRoutes } from "./web/routes/update.js";
+import { createUi } from "./web/ui.js";
 import { OutboxDispatcher } from "./worker/outbox-dispatcher.js";
 import { QueueRunner } from "./worker/queue-runner.js";
 import { type PeriodicJob, schedulePeriodic } from "./worker/scheduler.js";
@@ -63,6 +68,8 @@ export interface Application {
   readonly logger: Logger;
   readonly repositories: Repositories;
   readonly webhooks: WebhookService;
+  readonly hosts: HostService;
+  readonly domains: DomainService;
   readonly users: UserService;
   readonly auth: AuthService;
   readonly address: { readonly address: string; readonly port: number };
@@ -232,6 +239,23 @@ export async function bootstrap({
       style: config.updateResponseStyle,
       ...(updateLimits === undefined ? {} : { limits: updateLimits }),
     });
+    const hosts = new HostService({
+      repositories,
+      passwordHasher,
+      newSecret: () => generatePassword(SECRET_LENGTH),
+      clock,
+      newId,
+    });
+    const domains = new DomainService({ repositories, clock, newId });
+    const secureCookies = config.baseUrl.protocol === "https:";
+    const assets = loadAssets();
+    const ui = createUi({
+      auth,
+      assets,
+      origin: config.baseUrl.origin,
+      trustedProxies: config.trustedProxies,
+      secureCookies,
+    });
     const app = createApp({
       logger: log,
       readinessChecks: [{ name: "database", check: () => void db.get("SELECT 1") }],
@@ -242,12 +266,19 @@ export async function bootstrap({
           trustedProxies: config.trustedProxies,
           allowQueryCredentials: config.allowQueryCredentials,
         }),
+        createAssetRoutes(assets),
         createAuthRoutes({
           auth,
-          origin: config.baseUrl.origin,
-          trustedProxies: config.trustedProxies,
-          secureCookies: config.baseUrl.protocol === "https:",
+          ui,
+          secureCookies,
           sessionMaxAgeMs: config.sessionMaxAgeMs,
+        }),
+        createAdminRoutes({
+          ui,
+          hosts,
+          domains,
+          users,
+          baseUrl: config.baseUrl.href,
         }),
       ],
     });
@@ -260,6 +291,8 @@ export async function bootstrap({
       webhooks,
       users,
       auth,
+      hosts,
+      domains,
       address: server.address,
       // Idempotent: a second call (e.g. a second signal) waits for the first one.
       close: () => {

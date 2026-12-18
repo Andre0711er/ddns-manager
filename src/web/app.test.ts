@@ -103,4 +103,18 @@ describe("createApp", () => {
     }
     expect(SECURITY_HEADERS["Content-Security-Policy"]).toContain("frame-ancestors 'none'");
   });
+
+  it("answers unknown paths with a page for browsers and JSON for everyone else", async () => {
+    const { logger } = createTestLogger();
+    const app = createApp({ logger });
+
+    const page = await app.request("/nothing", {
+      headers: { accept: "text/html,application/xhtml+xml" },
+    });
+    expect(page.status).toBe(404);
+    expect(await page.text()).toContain("<h1>Not found</h1>");
+
+    const json = await app.request("/nothing");
+    expect(await json.json()).toEqual({ error: "not_found" });
+  });
 });

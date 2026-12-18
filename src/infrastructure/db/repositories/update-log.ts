@@ -1,4 +1,9 @@
-import type { Clock, NewUpdateLogEntry, UpdateLogRepository } from "../../../application/ports.js";
+import type {
+  Clock,
+  NewUpdateLogEntry,
+  UpdateLogQuery,
+  UpdateLogRepository,
+} from "../../../application/ports.js";
 import type { UpdateLogEntry, UpdateLogResult } from "../../../domain/entities.js";
 import type { Database, SqlRow } from "../database.js";
 import {
@@ -46,24 +51,32 @@ export class SqliteUpdateLogRepository implements UpdateLogRepository {
     );
   }
 
-  listRecent({
-    hostId,
-    limit,
-  }: {
-    readonly hostId?: number;
-    readonly limit: number;
-  }): UpdateLogEntry[] {
-    const rows =
-      hostId === undefined
-        ? this.db.all("SELECT * FROM update_log ORDER BY at DESC, id DESC LIMIT :limit", { limit })
-        : this.db.all(
-            "SELECT * FROM update_log WHERE host_id = :hostId ORDER BY at DESC, id DESC LIMIT :limit",
-            {
-              hostId,
-              limit,
-            },
-          );
-    return rows.map(toEntry);
+  listRecent({ hostId, hostIds, result, beforeId, limit }: UpdateLogQuery): UpdateLogEntry[] {
+    if (hostIds !== undefined && hostIds.length === 0) {
+      return [];
+    }
+    const conditions: string[] = [];
+    const params: Record<string, string | number> = { limit };
+    if (hostId !== undefined) {
+      conditions.push("host_id = :hostId");
+      params["hostId"] = hostId;
+    }
+    if (hostIds !== undefined) {
+      // Integers only, so they can be inlined safely.
+      conditions.push(`host_id IN (${hostIds.map((id) => Math.trunc(id)).join(", ")})`);
+    }
+    if (result !== undefined) {
+      conditions.push("result = :result");
+      params["result"] = result;
+    }
+    if (beforeId !== undefined) {
+      conditions.push("id < :beforeId");
+      params["beforeId"] = beforeId;
+    }
+    const where = conditions.length === 0 ? "" : `WHERE ${conditions.join(" AND ")}`;
+    return this.db
+      .all(`SELECT * FROM update_log ${where} ORDER BY id DESC LIMIT :limit`, params)
+      .map(toEntry);
   }
 
   deleteBefore(cutoff: string): number {

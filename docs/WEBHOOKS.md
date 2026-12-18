@@ -9,6 +9,7 @@ ddns-manager can notify other systems (n8n, ntfy, monitoring, …) whenever some
 | `host.ip_changed` | A client reported a new IPv4 or IPv6 address |
 | `host.created`, `host.updated`, `host.deleted` | A host was changed in the admin UI |
 | `cname.created`, `cname.deleted` | A CNAME was changed in the admin UI |
+| `domain.updated` | Provider, default TTL or wildcards of a domain were changed in the admin UI |
 | `sync.failed` | A record could not be written to the DNS provider for 24 hours |
 | `dns.drift_detected` | The reconciler found and fixed a record that had been changed at the provider |
 | `webhook.test` | Sent with "Send test"; only to that endpoint |

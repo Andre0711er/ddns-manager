@@ -99,13 +99,25 @@ Notes:
 - The per-username limit is a trade-off: while a username is under a distributed attack, only addresses that logged in successfully for it (the last 16) are still accepted. A router whose address changes during such an attack is refused until the window ends. Generated secrets (≥ 128 bits) make the attack pointless anyway; the limit mainly protects weak passwords migrated from the Go system.
 - Concurrent updates for the same host are compared against the host as stored inside the transaction, so they never both report a change.
 
-### M4 – Event pipeline and Hetzner
+### M4 – Event pipeline and Hetzner ✅
 
-- [ ] Outbox dispatcher: immediate processing via signal + interval fallback, backoff schedule, `Retry-After`, give up after 24 h with `sync.failed`
-- [ ] `HetznerCloudProvider`: read rrset, create (`add_records`), set (`set_records`), TTL (`change_ttl`), delete; list per zone; name mapping domain → zone/rr name
-- [ ] `DryRunProvider` and `DDNS_PROVIDER_MODE`
-- [ ] Maintain `sync_state`; reconciler (interval, one list call per zone, fix drift, `dns.drift_detected`)
-- [ ] Tests: MockAgent scenarios for every error case, backoff with a fake clock
+- [x] Outbox dispatcher: immediate processing via signal (after the commit) + 5 s interval fallback, backoff schedule, `Retry-After` (not `RateLimit-Reset`: it marks the full refill of the hourly budget, while the next request is allowed after about a second), give up after 24 h with `sync.failed`; stops cleanly on shutdown (running calls are aborted, their events stay due)
+- [x] `HetznerCloudProvider`: read rrset, create (with label `managed-by: ddns-manager`), set (`set_records`), TTL (`change_ttl`), delete; list per zone with pagination; waits for the asynchronous actions; name mapping domain → zone/rr name
+- [x] `DryRunProvider` and `DDNS_PROVIDER_MODE`
+- [x] Maintain `sync_state` (now with the zone, migration 0002); reconciler (`DDNS_RECONCILE_INTERVAL`, one list call per zone, fix drift, `dns.drift_detected`)
+- [x] Tests: scripted Hetzner API for every error case (401, 404, 429, 5xx, invalid bodies, timeouts, network errors, failed or stuck actions), backoff with a fake clock, dispatcher with fake timers
+
+Notes:
+
+- The Hetzner client gets `fetch` injected instead of using undici's `MockAgent`: no extra dependency, and the tests check the exact request sequence.
+- DNS work never runs twice at the same time: event syncs and the reconciler share one lock, so neither can write a stale value over a newer one.
+- The sync uses the current database state, not the event payload. A late retry of an old event therefore never brings back an old address.
+- Only record sets the application manages are touched: those the database wants plus those `sync_state` remembers. Deletes run before writes, because a CNAME cannot coexist with other records of its name.
+- The dry-run provider only remembers what the running process wrote. The reconciler therefore reports no drift for it; otherwise every restart would look like all records had vanished.
+- In `dry-run` mode every domain goes to the dry-run provider and `sync_state` is kept under the provider name `dry-run`. Switching to `live` later therefore syncs everything for real, starting with the reconciler run at startup.
+- Without `DDNS_HETZNER_API_TOKEN`, domains using Hetzner fail to sync with a clear error (visible in `sync_state` and the log); the service still starts.
+- `allow_wildcard` on a domain means: every host and CNAME of the domain also gets `*.<name>` with the same values.
+- Admin changes (`host.created`, `host.updated`, `host.deleted`, `cname.*`) are already handled by the sync; they are emitted once the admin UI exists (M7).
 
 ### M5 – Webhooks
 

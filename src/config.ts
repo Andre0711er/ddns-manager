@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { z } from "zod";
+import type { ProviderMode } from "./application/dns-sync.js";
 import type { ResponseStyle } from "./domain/dyndns.js";
 import { type Cidr, parseCidr } from "./domain/ip.js";
 
@@ -15,6 +16,32 @@ export type LogLevel = (typeof LOG_LEVELS)[number];
 const FILE_SUFFIX = "_FILE";
 /** Only our own variables are resolved, never foreign ones such as `SSL_CERT_FILE`. */
 const VARIABLE_PREFIX = "DDNS_";
+
+const DURATION_UNITS_MS = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as const;
+
+/** Timers cannot wait longer than 2^31-1 ms; Node.js turns longer delays into 1 ms. */
+const MAX_DURATION_MS = 7 * DURATION_UNITS_MS.d;
+
+/** A duration such as `90s`, `15m`, `1h` or `1d` (at most 7 days); `0` means off. Returns milliseconds. */
+const duration = (minMs: number) =>
+  z.string().transform((value, ctx) => {
+    if (value.trim() === "0") {
+      return 0;
+    }
+    const match = /^\s*(\d+)\s*([smhd])\s*$/.exec(value);
+    const ms =
+      match === null
+        ? Number.NaN
+        : Number(match[1]) * DURATION_UNITS_MS[match[2] as keyof typeof DURATION_UNITS_MS];
+    if (Number.isNaN(ms) || ms < minMs || ms > MAX_DURATION_MS) {
+      ctx.addIssue({
+        code: "custom",
+        message: `"${value}" is not a duration between ${minMs / 1000}s and 7d (e.g. 30m, 1h) or 0`,
+      });
+      return z.NEVER;
+    }
+    return ms;
+  });
 
 const envSchema = z.object({
   DDNS_PORT: z.coerce.number().int().min(0).max(65_535).default(8080),
@@ -48,6 +75,9 @@ const envSchema = z.object({
     }),
   DDNS_UPDATE_RESPONSE_STYLE: z.enum(["dyndns2", "legacy"]).default("dyndns2"),
   DDNS_ALLOW_QUERY_CREDENTIALS: z.stringbool().default(false),
+  DDNS_PROVIDER_MODE: z.enum(["live", "dry-run"]).default("live"),
+  DDNS_HETZNER_API_TOKEN: z.string().trim().min(1).optional(),
+  DDNS_RECONCILE_INTERVAL: duration(60_000).prefault("1h"),
 });
 
 export interface Config {
@@ -66,6 +96,12 @@ export interface Config {
   readonly trustedProxies: readonly Cidr[];
   readonly updateResponseStyle: ResponseStyle;
   readonly allowQueryCredentials: boolean;
+  /** `dry-run` only logs DNS changes (shadow operation). */
+  readonly providerMode: ProviderMode;
+  /** Hetzner Cloud API token; without it, domains using Hetzner cannot be synced. */
+  readonly hetznerApiToken: string | undefined;
+  /** Interval of the drift check in ms; 0 turns it off. */
+  readonly reconcileIntervalMs: number;
 }
 
 export class ConfigError extends Error {
@@ -141,5 +177,8 @@ export function loadConfig(env: Environment, readFile: ReadFile = defaultReadFil
     trustedProxies: values.DDNS_TRUSTED_PROXIES,
     updateResponseStyle: values.DDNS_UPDATE_RESPONSE_STYLE,
     allowQueryCredentials: values.DDNS_ALLOW_QUERY_CREDENTIALS,
+    providerMode: values.DDNS_PROVIDER_MODE,
+    hetznerApiToken: values.DDNS_HETZNER_API_TOKEN,
+    reconcileIntervalMs: values.DDNS_RECONCILE_INTERVAL,
   };
 }

@@ -75,7 +75,9 @@ export interface SyncState {
   readonly provider: DnsProviderName;
   readonly recordName: string;
   readonly recordType: RecordType;
-  /** Values joined with `,`; `null` means the record set should not exist. */
+  /** Zone at the provider; `null` only for rows written before the zone was recorded. */
+  readonly zone: string | null;
+  /** Content as given by `describeRecordSet`; `null` means the record set should not exist. */
   readonly desiredValue: string | null;
   readonly syncedValue: string | null;
   readonly status: SyncStatus;

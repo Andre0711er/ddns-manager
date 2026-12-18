@@ -63,7 +63,22 @@ export function cnameRecordSets(cname: CnameRecordState): RecordSet[] {
 }
 
 function withWildcards(sets: RecordSet[], fqdn: string): RecordSet[] {
-  return [...sets, ...sets.map((set) => ({ ...set, name: `*.${fqdn}` }))];
+  return [...sets, ...sets.map((set) => ({ ...set, name: wildcardName(fqdn) }))];
+}
+
+export const RECORD_TYPES: readonly RecordType[] = ["A", "AAAA", "CNAME"];
+
+/** `*.<fqdn>`, the name of the wildcard record set below `fqdn`. */
+export function wildcardName(fqdn: string): string {
+  return `*.${fqdn}`;
+}
+
+/**
+ * Text form of a record set's content: values in sorted order and the TTL,
+ * e.g. `203.0.113.7 (ttl 60)`. Equal content gives equal text.
+ */
+export function describeRecordSet(set: Pick<RecordSet, "ttl" | "values">): string {
+  return `${[...set.values].sort().join(" ")} (ttl ${set.ttl})`;
 }
 
 export type RecordChange =

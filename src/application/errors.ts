@@ -31,3 +31,21 @@ export class NotFoundError extends Error {
     this.name = "NotFoundError";
   }
 }
+
+/** A DNS provider call failed. */
+export class ProviderError extends Error {
+  /** HTTP status of the failed response, if there was one. */
+  readonly status: number | undefined;
+  /** How long the provider asked us to wait before the next request (HTTP 429). */
+  readonly retryAfterMs: number | undefined;
+
+  constructor(
+    message: string,
+    options: ErrorOptions & { readonly status?: number; readonly retryAfterMs?: number } = {},
+  ) {
+    super(message, options);
+    this.name = "ProviderError";
+    this.status = options.status;
+    this.retryAfterMs = options.retryAfterMs;
+  }
+}

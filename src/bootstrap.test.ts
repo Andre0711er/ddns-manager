@@ -2,12 +2,15 @@ import { existsSync, mkdtempSync, readdirSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createFakeClock } from "../test/helpers/clock.js";
+import { createFakeProvider } from "../test/helpers/dns.js";
 import { fastHasher } from "../test/helpers/hasher.js";
 import { createTestLogger } from "../test/helpers/logger.js";
 import { bootstrap } from "./bootstrap.js";
 import { ConfigError } from "./config.js";
+import { createEvent } from "./domain/events.js";
+import { parseIp } from "./domain/ip.js";
 import { Database } from "./infrastructure/db/database.js";
 
 function dataDir(): string {
@@ -45,7 +48,10 @@ describe("bootstrap", () => {
         }),
       );
       expect(entries).toContainEqual(
-        expect.objectContaining({ msg: "database ready", applied: ["1-initial"] }),
+        expect.objectContaining({
+          msg: "database ready",
+          applied: ["1-initial", "2-sync-state-zone"],
+        }),
       );
       await expect
         .poll(() => existsSync(join(dir, "backups")) && readdirSync(join(dir, "backups")))
@@ -56,11 +62,13 @@ describe("bootstrap", () => {
     expect(() => app.repositories.domains.list()).toThrow(/not open/);
   });
 
-  it("serves the update API end to end", async () => {
+  it("serves the update API end to end and syncs the change to DNS", async () => {
     const { logger } = createTestLogger();
+    const hetzner = createFakeProvider();
     const app = await bootstrap({
       env: { ...baseEnv(dataDir()), DDNS_BACKUP_KEEP: "0", DDNS_TRUSTED_PROXIES: "127.0.0.1" },
       logger,
+      dnsProviders: { hetzner: hetzner.provider },
       passwordHasher: fastHasher,
       updateLimits: {
         authFailures: { limit: 10, windowMs: 60_000 },
@@ -92,7 +100,19 @@ describe("bootstrap", () => {
         });
 
       expect(await (await update()).text()).toBe("good 9.9.9.9\n");
-      expect(app.repositories.outbox.findDue(10)).toHaveLength(1);
+      await vi.waitFor(() =>
+        expect(hetzner.state("example.com")).toEqual([
+          { name: "home.dyndns.example.com", type: "A", ttl: 60, values: ["9.9.9.9"] },
+        ]),
+      );
+      await vi.waitFor(() => expect(app.repositories.outbox.findDue(10)).toEqual([]));
+      expect(
+        app.repositories.syncState.find({
+          provider: "hetzner",
+          recordName: "home.dyndns.example.com",
+          recordType: "A",
+        }),
+      ).toMatchObject({ status: "synced", syncedValue: "9.9.9.9 (ttl 60)" });
       const limited = await update();
       expect([limited.status, limited.headers.get("retry-after")]).toEqual([429, "60"]);
     } finally {
@@ -111,7 +131,7 @@ describe("bootstrap", () => {
     try {
       expect(second.repositories.settings.get("marker")).toBe("1");
       expect(entries.filter((e) => e.msg === "database ready").map((e) => e["applied"])).toEqual([
-        ["1-initial"],
+        ["1-initial", "2-sync-state-zone"],
         [],
       ]);
       expect(existsSync(join(dir, "backups"))).toBe(false);
@@ -133,6 +153,96 @@ describe("bootstrap", () => {
     await second.close();
 
     expect(backups()).toEqual(["ddns-manager-20261218T090000Z.db"]);
+  });
+
+  it("only logs DNS changes in dry-run mode", async () => {
+    const { logger, entries } = createTestLogger();
+    const app = await bootstrap({
+      env: {
+        ...baseEnv(dataDir()),
+        DDNS_BACKUP_KEEP: "0",
+        DDNS_PROVIDER_MODE: "dry-run",
+        DDNS_HETZNER_API_TOKEN: "unused",
+      },
+      logger,
+    });
+
+    try {
+      expect(entries).toContainEqual(
+        expect.objectContaining({
+          msg: "dns providers ready (dry run: changes are only logged)",
+          providers: ["dry-run"],
+        }),
+      );
+      const domain = app.repositories.domains.create({
+        fqdn: "dyndns.example.com",
+        provider: "hetzner",
+        zone: "example.com",
+        defaultTtl: 60,
+        allowWildcard: false,
+      });
+      app.repositories.transaction(() => {
+        const host = app.repositories.hosts.create({
+          domainId: domain.id,
+          hostname: "home",
+          ttl: 60,
+          updateUsername: "home-user",
+          updateSecretHash: "$argon2id$unused",
+          ipv4: parseIp("9.9.9.9"),
+        });
+        app.repositories.outbox.append(
+          createEvent(
+            "host.created",
+            { fqdn: host.fqdn, ttl: 60, ipv4: "9.9.9.9", ipv6: null, actor: { type: "system" } },
+            { now: () => Date.now(), newId: () => "01JFQ7Z3K2M8X4N6P9R1S5T7V0" },
+          ),
+        );
+      });
+
+      await vi.waitFor(() =>
+        expect(entries).toContainEqual(
+          expect.objectContaining({
+            msg: "dry run: would write record set",
+            name: "home.dyndns.example.com",
+          }),
+        ),
+      );
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("warns when Hetzner is needed but no token is configured", async () => {
+    const { logger, entries } = createTestLogger();
+    const app = await bootstrap({
+      env: { ...baseEnv(dataDir()), DDNS_BACKUP_KEEP: "0", DDNS_RECONCILE_INTERVAL: "0" },
+      logger,
+    });
+
+    await app.close();
+    expect(entries).toContainEqual(
+      expect.objectContaining({
+        level: "warn",
+        msg: "DDNS_HETZNER_API_TOKEN is not set: domains using Hetzner will not be synced",
+      }),
+    );
+    expect(entries).toContainEqual(
+      expect.objectContaining({ msg: "dns providers ready", providers: ["dry-run"] }),
+    );
+    expect(entries.some((e) => e["job"] === "reconcile")).toBe(false);
+  });
+
+  it("uses the Hetzner provider when a token is configured", async () => {
+    const { logger, entries } = createTestLogger();
+    const app = await bootstrap({
+      env: { ...baseEnv(dataDir()), DDNS_BACKUP_KEEP: "0", DDNS_HETZNER_API_TOKEN: "token" },
+      logger,
+    });
+
+    await app.close();
+    expect(entries).toContainEqual(
+      expect.objectContaining({ msg: "dns providers ready", providers: ["dry-run", "hetzner"] }),
+    );
   });
 
   it("builds its own logger from the configured level", async () => {

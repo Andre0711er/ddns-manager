@@ -169,7 +169,8 @@ Instead of asking Hetzner about every host once a minute, **every actual change*
    - **Webhooks:** delivery to every active endpoint subscribed to the event type.
 3. **No change, no event:** if the IP is unchanged (`nochg`), there is no Hetzner call and no webhook.
 4. **Retries:** exponential backoff (10 s, 30 s, 2 min, 10 min, 1 h, then every 6 h for up to 24 h). `Retry-After` on HTTP 429 is honored. The sync status per host is visible in the UI (in sync / pending / failed), together with a "Sync now" button.
-5. **Reconciler (safety net):** hourly (configurable), the database is compared with Hetzner. This needs **one** list call per zone instead of one call per host. Differences are corrected and reported as `dns.drift_detected`.
+5. **Reconciler (safety net):** hourly (configurable) and at startup, the database is compared with Hetzner. This needs **one** list call per zone instead of one call per host. Differences are corrected; differences in records that were recorded as in sync are reported as `dns.drift_detected`.
+6. **Only own records:** the sync only touches record sets the application manages (those the database wants plus those `sync_state` remembers from earlier). Foreign records in the same zone are never changed.
 
 ```mermaid
 sequenceDiagram
@@ -204,8 +205,8 @@ sequenceDiagram
 | `host.ip_changed` | Update API with a new IPv4/IPv6 | `fqdn`, `ipv4.old/new`, `ipv6.old/new`, `ttl`, `source`, `callerIp` |
 | `host.created` / `host.updated` / `host.deleted` | Admin UI | `fqdn`, changed fields (without secrets), `actor` |
 | `cname.created` / `cname.deleted` | Admin UI | `fqdn`, `target` |
-| `sync.failed` | Provider error after retries | `fqdn`, `provider`, `error`, `attempts` |
-| `dns.drift_detected` | Reconciler | `fqdn`, `expected`, `actual` |
+| `sync.failed` | Provider error after retries | `fqdn`, `recordType`, `provider`, `error`, `attempts` |
+| `dns.drift_detected` | Reconciler | `fqdn`, `recordType`, `expected`, `expectedTtl`, `actual`, `actualTtl` |
 | `webhook.test` | "Send test" button | – |
 
 Example payload:
@@ -248,6 +249,7 @@ interface DnsProvider {
 
 - **`HetznerCloudProvider`** (primary): Hetzner Cloud API `https://api.hetzner.cloud/v1/zones/{zone}/rrsets/…`. The endpoints the current middleware uses in production (`GET rrset`, `actions/set_records`, `actions/change_ttl`, `actions/add_records`) are proven in practice. `DELETE` and listing rrsets for the reconciler are added.
 - **Explicit name mapping per domain** instead of a heuristic: the domain `dyndns.ma-it.net` is configured with provider `hetzner` and zone `ma-it.net`, which yields the rr name `home.dyndns` for host `home`. The current "strip the first label" logic goes away.
+- **Wildcards:** if a domain allows wildcards, every host and CNAME of it also gets `*.<name>` with the same values.
 - **`DryRunProvider`:** logs planned changes without writing them. Used for shadow operation during the migration and in tests.
 - **`Rfc2136Provider`** (optional, later): dynamic updates with TSIG to our own BIND, in case the zone is needed there again.
 
@@ -375,7 +377,7 @@ erDiagram
 | `hosts` | `id`, `domain_id`, `hostname` (unique per domain), `ipv4`, `ipv4_updated_at`, `ipv6`, `ipv6_updated_at`, `ipv4_enabled`, `ipv6_enabled`, `allow_private_ips`, `ttl`, `update_username` (unique), `update_secret_hash`, `owner_user_id`, `description`, `enabled` |
 | `cnames` | `id`, `domain_id`, `hostname`, `target_host_id`, `ttl` |
 | `update_log` | `id`, `host_id`, `at`, `result` (`good`/`nochg`/`badauth`/…), `message`, `sent_ipv4`, `sent_ipv6`, `caller_ip`, `user_agent` |
-| `sync_state` | key `provider` + `record_name` + `record_type` (covers wildcard and CNAME records), `desired_value`, `synced_value`, `status`, `last_error`, `synced_at` |
+| `sync_state` | key `provider` + `record_name` + `record_type` (covers wildcard and CNAME records), `zone`, `desired_value`, `synced_value`, `status`, `last_error`, `synced_at` |
 | `outbox_events` | `seq` (processing order), `id` (ULID), `type`, `payload` (JSON), `created_at`, `processed_at`, `attempts`, `next_attempt_at`, `last_error` |
 | `webhooks` | `id`, `name`, `url`, `secret_enc`, `event_types` (JSON), `active` |
 | `webhook_deliveries` | `id`, `webhook_id`, `event_id`, `attempt`, `status`, `http_status`, `duration_ms`, `response_excerpt`, `at` |
@@ -422,7 +424,7 @@ The goal "fully tested" is made measurable through coverage gates in CI and back
 |---|---|---|---|
 | Domain core | Vitest, table-driven, `fast-check` (property-based) | IP parsing/classification incl. edge cases (IPv4-mapped, zone IDs, prefixes), hostname rules, DynDNS parameters, response codes, change detection | **100 %** |
 | Services | Vitest, in-memory SQLite, fakes for clock/provider/sender | Update flow, outbox, retries/backoff, reconciler, auth, role checks | ≥ 95 % |
-| Adapters | `undici` MockAgent (`disableNetConnect`) | Hetzner client: 200/401/404/409/422/429/5xx, timeouts, `Retry-After`; webhook sender and signing (test vectors from the Standard Webhooks spec) | ≥ 90 % |
+| Adapters | Injected `fetch` with scripted responses (no real network) | Hetzner client: 200/401/404/409/422/429/5xx, timeouts, `Retry-After`; webhook sender and signing (test vectors from the Standard Webhooks spec) | ≥ 90 % |
 | HTTP/routes | Hono `app.request()` | Auth, CSRF, status codes, headers (CSP, `Vary`), partial vs. full page, DynDNS responses in both response styles | ≥ 90 % |
 | Views | Render JSX, parse with `linkedom` | Escaping (XSS), ARIA attributes, htmx attributes (e.g. missing `:inherited`) | ≥ 90 % |
 | Migration | Synthetic Go database as fixture | Import, password hashing, v4/v6 split, idempotency | 100 % |

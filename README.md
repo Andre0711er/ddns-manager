@@ -9,7 +9,7 @@ It replaces a [docker-ddns-server](https://github.com/benjaminbear/docker-ddns-s
 - Event-driven sync to Hetzner Cloud DNS, plus signed webhooks on every change
 - Fully unit-tested, with coverage gates enforced in CI
 
-> **Status:** milestones M0–M3 are done (foundation, domain core, persistence, update API). DNS sync to Hetzner follows in M4.
+> **Status:** milestones M0–M4 are done (foundation, domain core, persistence, update API, DNS sync to Hetzner). Webhooks follow in M5.
 > The DynDNS features follow in the next milestones, see the [implementation plan](docs/IMPLEMENTATION_PLAN.md).
 
 ## Quick start
@@ -49,6 +49,9 @@ All settings are environment variables. Each one can also be read from a file (D
 | `DDNS_TRUSTED_PROXIES` | – | Comma-separated IPs/CIDR ranges of reverse proxies whose `X-Forwarded-For` is trusted, e.g. `172.16.0.0/12` |
 | `DDNS_UPDATE_RESPONSE_STYLE` | `dyndns2` | `dyndns2` (`good <ip>`, `nochg <ip>`) or `legacy` (plain `good`, like the Go original) |
 | `DDNS_ALLOW_QUERY_CREDENTIALS` | `false` | Also accept `username`/`password` query parameters for clients without Basic Auth |
+| `DDNS_PROVIDER_MODE` | `live` | `live` writes to the DNS providers; `dry-run` only logs the changes it would make (shadow operation) |
+| `DDNS_HETZNER_API_TOKEN` | – | Hetzner Cloud API token with write access to the DNS zones; best passed as `DDNS_HETZNER_API_TOKEN_FILE` |
+| `DDNS_RECONCILE_INTERVAL` | `1h` | How often every zone is compared with the provider (`15m`, `1h`, `1d`, …, between `1m` and `7d`); `0` turns it off |
 
 In the Docker image, `data/` points to the `/data` volume.
 
@@ -66,6 +69,15 @@ curl -fsS -u "$DDNS_USER:$DDNS_SECRET" "https://dyndns.example.com/nic/update?ho
 ```
 
 Address parameters: `myip` (IPv4, IPv6 or both comma-separated), `myipv4`/`ipv4`, `myipv6`/`ipv6`/`ip6`. Without any, the caller's address is used. Only the families sent are changed; non-public addresses are rejected unless the host allows them.
+
+## DNS sync
+
+Every change (a new address from the update API, later also admin changes) is written to an outbox in the same database transaction and pushed to the domain's DNS provider right away. The client gets its `good` as soon as the change is stored; it does not wait for Hetzner.
+
+- **Retries:** after 10 s, 30 s, 2 min, 10 min, 1 h and then every 6 h; a longer `Retry-After` from Hetzner is honored. After 24 h the event is given up and a `sync.failed` event is recorded.
+- **Reconciler:** every `DDNS_RECONCILE_INTERVAL` (and at startup), each zone is read with one list call and compared with the database. Differences are fixed; records that were in sync before and changed anyway are reported as `dns.drift_detected`.
+- **Only own records:** the application only touches record sets it manages: those its hosts and CNAMEs need, plus those it wrote before. Other records in the zone are never changed. New record sets get the label `managed-by: ddns-manager`.
+- **Name mapping:** each domain names its zone, e.g. domain `dyndns.example.com` in zone `example.com` gives the record `home.dyndns` for host `home`. If the domain allows wildcards, every host and CNAME also gets `*.<name>`.
 
 Further variables are added with the milestones that need them; the full list is in the [concept](docs/CONCEPT.md#311-configuration).
 

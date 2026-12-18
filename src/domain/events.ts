@@ -85,11 +85,14 @@ export const EVENT_SCHEMAS = {
     error: z.string(),
     attempts: z.number().int().positive(),
   }),
+  /** Values and TTLs as configured (`expected`) and as found at the provider (`actual`); empty and `null` if absent. A TTL of 0 means the zone default. */
   "dns.drift_detected": z.object({
     fqdn: recordName,
     recordType,
     expected: z.array(z.string()),
+    expectedTtl: z.number().int().nonnegative().nullable(),
     actual: z.array(z.string()),
+    actualTtl: z.number().int().nonnegative().nullable(),
   }),
   "webhook.test": z.object({ message: z.string() }),
 } as const;

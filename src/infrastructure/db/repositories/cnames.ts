@@ -52,6 +52,11 @@ export class SqliteCnameRepository implements CnameRepository {
     return row === undefined ? null : toCname(row);
   }
 
+  findByFqdn(fqdn: string): Cname | null {
+    const row = this.db.get(`${SELECT} WHERE c.hostname || '.' || d.fqdn = :fqdn`, { fqdn });
+    return row === undefined ? null : toCname(row);
+  }
+
   list(): Cname[] {
     return this.db.all(`${SELECT} ORDER BY d.fqdn, c.hostname`).map(toCname);
   }

@@ -33,6 +33,9 @@ describe("loadConfig", () => {
       trustedProxies: [],
       updateResponseStyle: "dyndns2",
       allowQueryCredentials: false,
+      providerMode: "live",
+      hetznerApiToken: undefined,
+      reconcileIntervalMs: 3_600_000,
     });
   });
 
@@ -118,6 +121,51 @@ describe("loadConfig", () => {
     ]);
     expect(config.updateResponseStyle).toBe("legacy");
     expect(config.allowQueryCredentials).toBe(true);
+  });
+
+  it("parses the DNS sync options", () => {
+    const config = loadConfig(
+      {
+        DDNS_PROVIDER_MODE: "dry-run",
+        DDNS_HETZNER_API_TOKEN_FILE: "/run/secrets/hetzner",
+        DDNS_RECONCILE_INTERVAL: "15m",
+      },
+      () => "token-value\n",
+    );
+
+    expect(config.providerMode).toBe("dry-run");
+    expect(config.hetznerApiToken).toBe("token-value");
+    expect(config.reconcileIntervalMs).toBe(900_000);
+  });
+
+  it.each([
+    ["0", 0],
+    ["90s", 90_000],
+    [" 2 h ", 7_200_000],
+    ["1d", 86_400_000],
+    ["7d", 604_800_000],
+  ])("reads the reconcile interval %j", (value, ms) => {
+    expect(loadConfig({ DDNS_RECONCILE_INTERVAL: value }, noFiles).reconcileIntervalMs).toBe(ms);
+  });
+
+  it.each([["30s"], ["1"], ["1w"], ["-1h"], ["soon"], ["8d"], ["30d"], ["169h"]])(
+    "rejects the reconcile interval %j",
+    (value) => {
+      expect(
+        configError(() => loadConfig({ DDNS_RECONCILE_INTERVAL: value }, noFiles)).issues,
+      ).toEqual([
+        `DDNS_RECONCILE_INTERVAL: "${value}" is not a duration between 60s and 7d (e.g. 30m, 1h) or 0`,
+      ]);
+    },
+  );
+
+  it.each([
+    ["DDNS_PROVIDER_MODE", "shadow"],
+    ["DDNS_HETZNER_API_TOKEN", "  "],
+  ])("rejects %s=%j", (name, value) => {
+    expect(configError(() => loadConfig({ [name]: value }, noFiles)).issues).toEqual([
+      expect.stringMatching(new RegExp(`^${name}: `)),
+    ]);
   });
 
   it("reports every invalid trusted proxy", () => {

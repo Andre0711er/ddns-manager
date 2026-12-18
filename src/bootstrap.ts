@@ -1,7 +1,14 @@
 import { randomBytes } from "node:crypto";
-import { type Clock, type PasswordHasher, systemClock } from "./application/ports.js";
+import { DnsSyncService } from "./application/dns-sync.js";
+import {
+  type Clock,
+  type DnsProvider,
+  type PasswordHasher,
+  systemClock,
+} from "./application/ports.js";
 import { type UpdateLimits, UpdateService } from "./application/update-service.js";
 import { type Environment, loadConfig, type ReadFile } from "./config.js";
+import type { DnsProviderName } from "./domain/entities.js";
 import { createUlidGenerator } from "./domain/ulid.js";
 import { createPasswordHasher } from "./infrastructure/crypto/password.js";
 import { Database } from "./infrastructure/db/database.js";
@@ -9,11 +16,14 @@ import { createBackupIfDue, runRetention } from "./infrastructure/db/maintenance
 import { MIGRATIONS } from "./infrastructure/db/migrations/index.js";
 import { migrate } from "./infrastructure/db/migrator.js";
 import { createRepositories, type Repositories } from "./infrastructure/db/repositories/index.js";
+import { DryRunProvider } from "./infrastructure/dns/dry-run.js";
+import { HetznerCloudProvider } from "./infrastructure/dns/hetzner-cloud.js";
 import { createLogger, type Logger } from "./infrastructure/logging/logger.js";
 import { startServer } from "./server.js";
 import { readVersion } from "./version.js";
 import { createApp } from "./web/app.js";
 import { createUpdateRoutes } from "./web/routes/update.js";
+import { OutboxDispatcher } from "./worker/outbox-dispatcher.js";
 import { type PeriodicJob, schedulePeriodic } from "./worker/scheduler.js";
 
 const HOUR_MS = 3_600_000;
@@ -31,6 +41,8 @@ export interface BootstrapOptions {
   /** Overrides the Argon2id hasher (tests use cheap parameters). */
   readonly passwordHasher?: PasswordHasher;
   readonly updateLimits?: Partial<UpdateLimits>;
+  /** Replaces DNS providers (tests); the others are built from the configuration. */
+  readonly dnsProviders?: Partial<Record<DnsProviderName, DnsProvider>>;
 }
 
 export interface Application {
@@ -49,6 +61,7 @@ export async function bootstrap({
   clock = systemClock,
   passwordHasher = createPasswordHasher(),
   updateLimits,
+  dnsProviders = {},
 }: BootstrapOptions): Promise<Application> {
   const config = loadConfig(env, readFile);
   const log = logger ?? createLogger(config.logLevel);
@@ -56,13 +69,20 @@ export async function bootstrap({
 
   const db = Database.open(config.databasePath);
   const jobs: PeriodicJob[] = [];
+  let dispatcher: OutboxDispatcher | undefined;
+  const stopWorkers = async () => {
+    await Promise.all([dispatcher?.stop(), ...jobs.map((job) => job.stop())]);
+  };
   try {
     const applied = migrate(db, MIGRATIONS, () => clock.now());
     log.info(
       { path: config.databasePath, applied: applied.map((m) => `${m.id}-${m.name}`) },
       "database ready",
     );
-    const repositories = createRepositories(db, clock);
+    const repositories = createRepositories(db, clock, {
+      onEventAppended: () => dispatcher?.notify(),
+    });
+    const newId = createUlidGenerator(() => clock.now(), randomBytes);
 
     jobs.push(
       schedulePeriodic({
@@ -92,11 +112,44 @@ export async function bootstrap({
       );
     }
 
+    const providers = createProviders(config, log, dnsProviders);
+    log.info(
+      { mode: config.providerMode, providers: [...providers.keys()] },
+      config.providerMode === "dry-run"
+        ? "dns providers ready (dry run: changes are only logged)"
+        : "dns providers ready",
+    );
+    const dnsSync = new DnsSyncService({
+      repositories,
+      providers,
+      mode: config.providerMode,
+      clock,
+      newId,
+      logger: log,
+    });
+    dispatcher = new OutboxDispatcher({
+      repositories,
+      handlers: [dnsSync.handler()],
+      clock,
+      logger: log,
+    });
+    dispatcher.start();
+    if (config.reconcileIntervalMs > 0) {
+      jobs.push(
+        schedulePeriodic({
+          name: "reconcile",
+          intervalMs: config.reconcileIntervalMs,
+          logger: log,
+          run: (signal) => dnsSync.reconcile(signal),
+        }),
+      );
+    }
+
     const updateService = new UpdateService({
       repositories,
       passwordHasher,
       clock,
-      newId: createUlidGenerator(() => clock.now(), randomBytes),
+      newId,
       style: config.updateResponseStyle,
       ...(updateLimits === undefined ? {} : { limits: updateLimits }),
     });
@@ -122,9 +175,8 @@ export async function bootstrap({
       // Idempotent: a second call (e.g. a second signal) waits for the first one.
       close: () => {
         closing ??= (async () => {
-          for (const job of jobs) job.stop();
           try {
-            await server.close();
+            await Promise.all([server.close(), stopWorkers()]);
           } finally {
             db.close();
           }
@@ -133,8 +185,35 @@ export async function bootstrap({
       },
     };
   } catch (error) {
-    for (const job of jobs) job.stop();
+    await stopWorkers();
     db.close();
     throw error;
   }
+}
+
+/**
+ * The providers in use: in dry-run mode only the dry-run provider, otherwise
+ * also Hetzner when a token is configured.
+ */
+function createProviders(
+  config: ReturnType<typeof loadConfig>,
+  logger: Logger,
+  overrides: Partial<Record<DnsProviderName, DnsProvider>>,
+): Map<DnsProviderName, DnsProvider> {
+  const providers = new Map<DnsProviderName, DnsProvider>([
+    ["dry-run", overrides["dry-run"] ?? new DryRunProvider(logger)],
+  ]);
+  if (config.providerMode === "live") {
+    const hetzner =
+      overrides.hetzner ??
+      (config.hetznerApiToken === undefined
+        ? undefined
+        : new HetznerCloudProvider({ token: config.hetznerApiToken }));
+    if (hetzner === undefined) {
+      logger.warn("DDNS_HETZNER_API_TOKEN is not set: domains using Hetzner will not be synced");
+    } else {
+      providers.set("hetzner", hetzner);
+    }
+  }
+  return providers;
 }

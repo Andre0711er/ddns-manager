@@ -56,7 +56,9 @@ const validData: { [T in EventType]: EventData<T> } = {
     fqdn: "home.example.com",
     recordType: "A",
     expected: ["203.0.113.7"],
+    expectedTtl: 60,
     actual: [],
+    actualTtl: null,
   },
   "webhook.test": { message: "Hello from ddns-manager" },
 };

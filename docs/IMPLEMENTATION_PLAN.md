@@ -192,11 +192,24 @@ Notes (M7b):
 
 ### M8 – Migration and deployment
 
-- [ ] CLI `import-legacy`: reads the Go database read-only, creates domains (mapping `dyndns.ma-it.net` → Hetzner zone `ma-it.net`), splits `ip` by family, hashes plain-text passwords, carries over CNAMEs and logs; idempotent, with `--dry-run`
-- [ ] Target `docker-compose.yml` for srv5 (see section 3)
-- [ ] BIND as its own container with the existing configuration
-- [ ] IPv6 for `proxy-web`, including passing on the real client address
-- [ ] Operations guide: deployment, backup/restore, rollback, token rotation
+M8 is split in two pull requests: **M8a** (the import) and **M8b** (deployment on srv5).
+
+- [x] (M8a) CLI `import-legacy`: reads the Go database read-only, creates domains (mapping `dyndns.ma-it.net` → Hetzner zone `ma-it.net`), splits `ip` by family, hashes plain-text passwords, carries over CNAMEs and logs; idempotent, with `--dry-run`
+- [ ] (M8b) Target `docker-compose.yml` for srv5 (see section 3)
+- [ ] (M8b) BIND as its own container with the existing configuration
+- [ ] (M8b) IPv6 for `proxy-web`, including passing on the real client address
+- [ ] (M8b) Operations guide: deployment, backup/restore, rollback, token rotation
+- [ ] (M8b) Shadow operation that checks the imported names against Hetzner (see the note below)
+
+Notes (M8a):
+
+- The import works in two steps: a plan (which hashes the passwords, so it is async), then one transaction that writes everything with the usual outbox events and audit entries (`source: "legacy-import"`). A failure leaves the new database unchanged.
+- Running it again brings existing hosts to the legacy TTL and leaves settings made in the new UI alone. Newer data here wins: an address is only taken if the legacy one is newer, and the legacy password only replaces a secret that came from an import (checked in the audit log). A run after the switch therefore cannot bring back stale values.
+- Update log entries are imported once (the last imported legacy id is kept in `settings`). The update log is now ordered by time (`at`, then `id`), so imported entries sort in at their original time.
+- A domain without a usable `--zone` stops the import as a whole; otherwise its log entries would be imported without their hosts for good.
+- A legacy host whose address is not public (e.g. a private LAN address that was reported) gets "allow private addresses", so its next update is not refused.
+- Rows that cannot be imported are skipped with a note: no password, invalid names, a name or update username already in use, a CNAME whose target was not imported.
+- Open for M8b: in `DDNS_PROVIDER_MODE=dry-run` every domain goes to the dry-run provider, so the reconciler does not read Hetzner. Step 3 of section 3.2 needs a read-only comparison against Hetzner (e.g. a `dns:check` command or a read-only provider mode) to show that the name mapping matches the existing records.
 
 ### M9 – Hardening and release 1.0
 

@@ -54,7 +54,7 @@ export const EVENT_SCHEMAS = {
       ttl,
       ipv4: addressChange(4),
       ipv6: addressChange(6),
-      source: z.enum(["update-api", "admin-ui"]),
+      source: z.enum(["update-api", "admin-ui", "legacy-import"]),
       callerIp: ipText().nullable(),
       userAgent: z.string().nullable(),
     })

@@ -90,9 +90,9 @@ export class SqliteHostRepository implements HostRepository {
           domainId: host.domainId,
           hostname: host.hostname,
           ipv4: ipv4?.text ?? null,
-          ipv4At: ipv4 === null ? null : now,
+          ipv4At: ipv4 === null ? null : (host.addressesUpdatedAt ?? now),
           ipv6: ipv6?.text ?? null,
-          ipv6At: ipv6 === null ? null : now,
+          ipv6At: ipv6 === null ? null : (host.addressesUpdatedAt ?? now),
           ipv4Enabled: flag(host.ipv4Enabled ?? true),
           ipv6Enabled: flag(host.ipv6Enabled ?? true),
           allowPrivateIps: flag(host.allowPrivateIps ?? false),
@@ -152,14 +152,14 @@ export class SqliteHostRepository implements HostRepository {
     return this.#require(id);
   }
 
-  setAddresses(id: number, changes: AddressChanges): Host {
+  setAddresses(id: number, changes: AddressChanges, at?: string): Host {
     const now = isoNow(this.clock);
     const assignments: string[] = [];
-    const params: Record<string, SqlParams[string]> = { id, now };
+    const params: Record<string, SqlParams[string]> = { id, now, at: at ?? now };
     for (const family of ["ipv4", "ipv6"] as const) {
       const value = changes[family];
       if (value === undefined) continue;
-      assignments.push(`${family} = :${family}`, `${family}_updated_at = :now`);
+      assignments.push(`${family} = :${family}`, `${family}_updated_at = :at`);
       params[family] = value?.text ?? null;
     }
     if (assignments.length > 0) {

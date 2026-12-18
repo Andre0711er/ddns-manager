@@ -1,8 +1,13 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { fastHasher } from "../../test/helpers/hasher.js";
+import {
+  changeLegacyDatabase,
+  createLegacyDatabase,
+  LEGACY_SAMPLE,
+} from "../../test/helpers/legacy-database.js";
 import { Database } from "../infrastructure/db/database.js";
 import { runCli, USAGE } from "./run.js";
 
@@ -44,6 +49,11 @@ describe("runCli", () => {
     [["user:create"], "user:create needs a username."],
     [["user:create", "a", "b"], "Unexpected arguments: b"],
     [["user:create", "admin", "--root"], "Unknown option '--root'"],
+    [["user:reset-password"], "user:reset-password needs a username."],
+    [["import-legacy"], "import-legacy needs a path."],
+    [["import-legacy", "old.db", "--provider", "route53"], 'Unknown provider "route53"'],
+    [["import-legacy", "old.db", "--zone", "dyndns.example.com"], "--zone needs <domain>=<zone>"],
+    [["import-legacy", "old.db", "--zone", "a=b=c"], "--zone needs <domain>=<zone>"],
   ])("refuses %j", async (argv, message) => {
     const { run, err } = setup();
 
@@ -117,6 +127,94 @@ describe("runCli", () => {
 
     expect(await run("user:create", "admin")).toBe(1);
     expect(err).toEqual(["Error: the username or email address is already taken"]);
+  });
+
+  it("imports the legacy database, previews with --dry-run and can run again", async () => {
+    const { run, out, env } = setup();
+    const legacy = createLegacyDatabase(LEGACY_SAMPLE);
+    const zone = ["--zone", "DynDNS.example.com.=example.com"];
+
+    expect(await run("import-legacy", legacy, ...zone, "--dry-run")).toBe(0);
+    expect(out).toEqual([
+      "+ domain dyndns.example.com (zone example.com, provider hetzner, TTL 60)",
+      "+ host home.dyndns.example.com (203.0.113.10, TTL 60)",
+      "+ host office.dyndns.example.com (2001:db8::10, TTL 300)",
+      "+ CNAME www.dyndns.example.com → home.dyndns.example.com",
+      "+ 2 update log entries",
+      "Dry run: nothing was changed.",
+    ]);
+    const hosts = () => {
+      const db = Database.open(env.DDNS_DATABASE_PATH);
+      try {
+        return db.all("SELECT hostname, ipv4, ipv6, ttl FROM hosts ORDER BY id");
+      } finally {
+        db.close();
+      }
+    };
+    expect(hosts()).toEqual([]);
+
+    out.length = 0;
+    expect(await run("import-legacy", legacy, ...zone)).toBe(0);
+    expect(out.at(-1)).toBe(
+      "Imported 1 new domain(s), 2 new and 0 updated host(s), 1 CNAME(s) and 2 update log entries.",
+    );
+    expect(hosts()).toEqual([
+      { hostname: "home", ipv4: "203.0.113.10", ipv6: null, ttl: 60 },
+      { hostname: "office", ipv4: null, ipv6: "2001:db8::10", ttl: 300 },
+    ]);
+
+    changeLegacyDatabase(
+      legacy,
+      `UPDATE hosts SET ip = '203.0.113.20', ttl = 120, password = 'new', last_update = '2026-12-18 08:00:00+00:00' WHERE id = 1;
+       UPDATE hosts SET password = 'changed' WHERE id = 2;
+       INSERT INTO hosts (id, hostname, domain, ttl, user_name, password) VALUES (4, 'new', 'dyndns.example.com', 60, 'new', 'pw');
+       INSERT INTO c_names (id, hostname, target_id, ttl) VALUES (2, 'www', 2, 60);`,
+    );
+    out.length = 0;
+    expect(await run("import-legacy", legacy, "--provider", "dry-run")).toBe(0);
+    expect(out).toEqual([
+      "~ host home.dyndns.example.com: address 203.0.113.20, TTL 120, password",
+      "~ host office.dyndns.example.com: password",
+      "+ host new.dyndns.example.com (no address, TTL 60)",
+      "+ 0 update log entries",
+      "! CNAME www.dyndns.example.com: exists with another target, left as it is",
+      "Imported 0 new domain(s), 1 new and 2 updated host(s), 0 CNAME(s) and 0 update log entries.",
+    ]);
+
+    changeLegacyDatabase(
+      legacy,
+      `UPDATE hosts SET ip = '203.0.113.30', last_update = '2026-12-18 08:30:00+00:00' WHERE id = 1;
+       UPDATE hosts SET ip = '192.168.1.30', last_update = '2026-12-18 08:30:00+00:00' WHERE id = 4;`,
+    );
+    out.length = 0;
+    expect(await run("import-legacy", legacy, "--dry-run")).toBe(0);
+    expect(out.slice(0, 3)).toEqual([
+      "~ host home.dyndns.example.com: address 203.0.113.30",
+      "= host office.dyndns.example.com (unchanged)",
+      "~ host new.dyndns.example.com: address 192.168.1.30, allow private addresses",
+    ]);
+  });
+
+  it("refuses to import while a domain lacks its zone", async () => {
+    const { run, out, err } = setup();
+
+    expect(await run("import-legacy", createLegacyDatabase(LEGACY_SAMPLE))).toBe(1);
+
+    expect(out).toContain(
+      "! domain dyndns.example.com: no zone given (--zone dyndns.example.com=<zone>), its 2 host(s) skipped",
+    );
+    expect(err).toEqual([
+      "Error: give the DNS zone of dyndns.example.com with --zone <domain>=<zone>; nothing was imported",
+    ]);
+  });
+
+  it("reports an unreadable legacy database without creating the new one", async () => {
+    const { run, err, env } = setup();
+
+    expect(await run("import-legacy", join(tmpdir(), "missing-dir", "ddns.db"))).toBe(1);
+
+    expect(err[0]).toMatch(/^Error: cannot open /);
+    expect(existsSync(env.DDNS_DATABASE_PATH)).toBe(false);
   });
 
   it("reports an invalid configuration", async () => {

@@ -52,4 +52,18 @@ export class SqliteAuditLogRepository implements AuditLogRepository {
       })
       .map(toEntry);
   }
+
+  latest(entity: string, entityId: string, actions: readonly string[]): AuditEntry | null {
+    const params: Record<string, string> = { entity, entityId };
+    actions.forEach((action, i) => {
+      params[`action${i}`] = action;
+    });
+    const placeholders = actions.map((_, i) => `:action${i}`).join(", ");
+    const row = this.db.get(
+      `SELECT * FROM audit_log WHERE entity = :entity AND entity_id = :entityId AND action IN (${placeholders})
+       ORDER BY id DESC LIMIT 1`,
+      params,
+    );
+    return row === undefined ? null : toEntry(row);
+  }
 }

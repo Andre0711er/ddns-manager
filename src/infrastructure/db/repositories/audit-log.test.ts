@@ -47,6 +47,29 @@ describe("SqliteAuditLogRepository", () => {
     expect(repositories.auditLog.list({ limit: 1, offset: 1 })).toEqual([first]);
   });
 
+  it("finds the newest entry with given actions for an entity", () => {
+    const { repositories } = createTestDatabase();
+    const add = (action: string, entityId: string) =>
+      repositories.auditLog.append({
+        userId: null,
+        username: null,
+        action,
+        entity: "host",
+        entityId,
+        diff: { n: action },
+        ip: null,
+      });
+    add("host.created", "1");
+    const regenerated = add("host.secret_regenerated", "1");
+    add("host.updated", "1");
+    add("host.secret_regenerated", "2");
+
+    const latest = (entityId: string) =>
+      repositories.auditLog.latest("host", entityId, ["host.created", "host.secret_regenerated"]);
+    expect(latest("1")).toEqual(regenerated);
+    expect(latest("3")).toBeNull();
+  });
+
   it("keeps entries when their user is deleted", () => {
     const { repositories } = createTestDatabase();
     const user = repositories.users.create({

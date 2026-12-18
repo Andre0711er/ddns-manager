@@ -22,6 +22,7 @@ describe("normalizeFqdn", () => {
     ["bücher.example", "xn--bcher-kva.example"],
     ["BÜCHER.de", "xn--bcher-kva.de"],
     ["xn--bcher-kva.example", "xn--bcher-kva.example"],
+    ["XN--BCHER-KVA.example", "xn--bcher-kva.example"],
     [`${label(63)}.example`, `${label(63)}.example`],
   ])("accepts %s as %s", (input, expected) => {
     expect(normalizeFqdn(input)).toEqual({ ok: true, value: expected });
@@ -43,6 +44,8 @@ describe("normalizeFqdn", () => {
     ["1.2.3.4", "numeric_tld"],
     ["example.123", "numeric_tld"],
     ["xn--zz.example", "invalid_idn"],
+    ["xn--.example", "hyphen_at_edge"],
+    ["xn--abc.example", "invalid_idn"],
     ["a b.bücher.de", "invalid_idn"],
     ["a\u200d.de", "invalid_idn"],
   ])("rejects %j with %s", (input, error) => {

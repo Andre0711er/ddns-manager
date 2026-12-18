@@ -1,4 +1,5 @@
 import { domainToASCII } from "node:url";
+import { decodePunycode } from "./punycode.js";
 import { err, ok, type Result } from "./result.js";
 
 /** RFC 1035: at most 253 characters in text form (without the trailing dot). */
@@ -130,8 +131,21 @@ function checkLabel(label: string): Result<string, HostnameError> {
   if (label.startsWith("-") || label.endsWith("-")) {
     return err("hyphen_at_edge");
   }
-  if (label.startsWith("xn--") && domainToASCII(label) === "") {
+  if (label.startsWith("xn--") && !isValidPunycodeLabel(label)) {
     return err("invalid_idn");
   }
   return ok(label);
+}
+
+/**
+ * An `xn--` label is valid if its payload decodes, yields non-ASCII text, and
+ * that text encodes back to exactly this label (rules out non-canonical forms).
+ */
+function isValidPunycodeLabel(label: string): boolean {
+  const decoded = decodePunycode(label.slice(4));
+  return (
+    decoded !== null &&
+    [...decoded].some((char) => (char.codePointAt(0) as number) > 0x7f) &&
+    domainToASCII(decoded) === label
+  );
 }

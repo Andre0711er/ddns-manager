@@ -9,7 +9,7 @@ It replaces a [docker-ddns-server](https://github.com/benjaminbear/docker-ddns-s
 - Event-driven sync to Hetzner Cloud DNS, plus signed webhooks on every change
 - Fully unit-tested, with coverage gates enforced in CI
 
-> **Status:** milestones M0 (foundation), M1 (domain core) and M2 (persistence) are done.
+> **Status:** milestones M0–M3 are done (foundation, domain core, persistence, update API). DNS sync to Hetzner follows in M4.
 > The DynDNS features follow in the next milestones, see the [implementation plan](docs/IMPLEMENTATION_PLAN.md).
 
 ## Quick start
@@ -46,7 +46,26 @@ All settings are environment variables. Each one can also be read from a file (D
 | `DDNS_BACKUP_DIR` | `data/backups` | Directory for the daily backups |
 | `DDNS_BACKUP_KEEP` | `7` | Number of backups to keep; `0` disables backups |
 
+| `DDNS_TRUSTED_PROXIES` | – | Comma-separated IPs/CIDR ranges of reverse proxies whose `X-Forwarded-For` is trusted, e.g. `172.16.0.0/12` |
+| `DDNS_UPDATE_RESPONSE_STYLE` | `dyndns2` | `dyndns2` (`good <ip>`, `nochg <ip>`) or `legacy` (plain `good`, like the Go original) |
+| `DDNS_ALLOW_QUERY_CREDENTIALS` | `false` | Also accept `username`/`password` query parameters for clients without Basic Auth |
+
 In the Docker image, `data/` points to the `/data` volume.
+
+## Update API
+
+DynDNS2-compatible endpoints: `GET /update`, `/nic/update`, `/v2/update`, `/v3/update` with HTTP Basic Auth (update username and secret of the host).
+
+```bash
+# IPv4 and IPv6 of the calling machine, one call per family
+curl -4 -fsS -u "$DDNS_USER:$DDNS_SECRET" "https://dyndns.example.com/nic/update?hostname=home.dyndns.example.com"
+curl -6 -fsS -u "$DDNS_USER:$DDNS_SECRET" "https://dyndns.example.com/nic/update?hostname=home.dyndns.example.com"
+
+# explicit addresses
+curl -fsS -u "$DDNS_USER:$DDNS_SECRET" "https://dyndns.example.com/nic/update?hostname=home.dyndns.example.com&myip=203.0.113.7&myipv6=2001:db8::1"
+```
+
+Address parameters: `myip` (IPv4, IPv6 or both comma-separated), `myipv4`/`ipv4`, `myipv6`/`ipv6`/`ip6`. Without any, the caller's address is used. Only the families sent are changed; non-public addresses are rejected unless the host allows them.
 
 Further variables are added with the milestones that need them; the full list is in the [concept](docs/CONCEPT.md#311-configuration).
 

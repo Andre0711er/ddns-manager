@@ -277,7 +277,7 @@ interface DnsProvider {
 | `GET /ping` | Legacy health check (JSON `{"message":"OK"}`) |
 | `GET /healthz`, `/readyz` | Liveness and readiness (incl. database check) |
 
-- **Authentication:** HTTP Basic (update user and secret per host). Optionally, `username`/`password` query parameters as a fallback for clients without Basic Auth, only over HTTPS and redacted in logs.
+- **Authentication:** HTTP Basic (update user and secret per host); a request without credentials gets a `401` with `WWW-Authenticate`, because some clients only send credentials after that challenge. Optionally (`DDNS_ALLOW_QUERY_CREDENTIALS`), `username`/`password` query parameters as a fallback for clients without Basic Auth.
 - **`hostname`:** FQDN; several are allowed, comma-separated (max. 20). Each one must belong to the authenticated credential.
 - **Responses** (`text/plain`):
 
@@ -296,7 +296,7 @@ interface DnsProvider {
 `dnserr` does not occur in normal operation: the DNS sync runs asynchronously through the outbox, so provider errors never reach the client.
 
 - **Compatibility mode:** with `DDNS_UPDATE_RESPONSE_STYLE=legacy`, the server responds exactly like the Go original (`good` without the IP, errors as HTTP 400). This protects scripts that check for the exact text. Like the original, legacy mode also skips invalid addresses (e.g. an unreplaced router placeholder such as `<ipaddr>`) and falls back to the caller's address instead of answering `badrequest`.
-- **Rate limits:** per host and IP (e.g. 30/min), progressive delay after failed authentication.
+- **Rate limits:** 30 requests per host and minute; after 10 failed logins within 15 minutes an address (IPv6: its /64) is answered with `abuse` until the window ends (`Retry-After`). After 30 failed logins for one username, only addresses that already logged in successfully for it are accepted. Blocks are logged once per window.
 
 ### 3.8 Users, roles and authentication
 

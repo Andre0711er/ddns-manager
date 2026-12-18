@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createFakeClock } from "../test/helpers/clock.js";
+import { fastHasher } from "../test/helpers/hasher.js";
 import { createTestLogger } from "../test/helpers/logger.js";
 import { bootstrap } from "./bootstrap.js";
 import { ConfigError } from "./config.js";
@@ -53,6 +54,50 @@ describe("bootstrap", () => {
       await app.close();
     }
     expect(() => app.repositories.domains.list()).toThrow(/not open/);
+  });
+
+  it("serves the update API end to end", async () => {
+    const { logger } = createTestLogger();
+    const app = await bootstrap({
+      env: { ...baseEnv(dataDir()), DDNS_BACKUP_KEEP: "0", DDNS_TRUSTED_PROXIES: "127.0.0.1" },
+      logger,
+      passwordHasher: fastHasher,
+      updateLimits: {
+        authFailures: { limit: 10, windowMs: 60_000 },
+        hostRequests: { limit: 1, windowMs: 60_000 },
+      },
+    });
+
+    try {
+      const domain = app.repositories.domains.create({
+        fqdn: "dyndns.example.com",
+        provider: "hetzner",
+        zone: "example.com",
+        defaultTtl: 60,
+        allowWildcard: false,
+      });
+      app.repositories.hosts.create({
+        domainId: domain.id,
+        hostname: "home",
+        ttl: 60,
+        updateUsername: "home-user",
+        updateSecretHash: await fastHasher.hash("s3cret"),
+      });
+      const update = () =>
+        fetch(`http://127.0.0.1:${app.address.port}/nic/update?hostname=home.dyndns.example.com`, {
+          headers: {
+            authorization: `Basic ${Buffer.from("home-user:s3cret").toString("base64")}`,
+            "x-forwarded-for": "9.9.9.9",
+          },
+        });
+
+      expect(await (await update()).text()).toBe("good 9.9.9.9\n");
+      expect(app.repositories.outbox.findDue(10)).toHaveLength(1);
+      const limited = await update();
+      expect([limited.status, limited.headers.get("retry-after")]).toEqual([429, "60"]);
+    } finally {
+      await app.close();
+    }
   });
 
   it("keeps the data across restarts and does not migrate twice", async () => {

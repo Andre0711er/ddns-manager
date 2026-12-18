@@ -1,5 +1,9 @@
-import { type Clock, systemClock } from "./application/ports.js";
+import { randomBytes } from "node:crypto";
+import { type Clock, type PasswordHasher, systemClock } from "./application/ports.js";
+import { type UpdateLimits, UpdateService } from "./application/update-service.js";
 import { type Environment, loadConfig, type ReadFile } from "./config.js";
+import { createUlidGenerator } from "./domain/ulid.js";
+import { createPasswordHasher } from "./infrastructure/crypto/password.js";
 import { Database } from "./infrastructure/db/database.js";
 import { createBackupIfDue, runRetention } from "./infrastructure/db/maintenance.js";
 import { MIGRATIONS } from "./infrastructure/db/migrations/index.js";
@@ -9,6 +13,7 @@ import { createLogger, type Logger } from "./infrastructure/logging/logger.js";
 import { startServer } from "./server.js";
 import { readVersion } from "./version.js";
 import { createApp } from "./web/app.js";
+import { createUpdateRoutes } from "./web/routes/update.js";
 import { type PeriodicJob, schedulePeriodic } from "./worker/scheduler.js";
 
 const HOUR_MS = 3_600_000;
@@ -23,6 +28,9 @@ export interface BootstrapOptions {
   /** Overrides the logger built from the configuration (tests). */
   readonly logger?: Logger;
   readonly clock?: Clock;
+  /** Overrides the Argon2id hasher (tests use cheap parameters). */
+  readonly passwordHasher?: PasswordHasher;
+  readonly updateLimits?: Partial<UpdateLimits>;
 }
 
 export interface Application {
@@ -39,6 +47,8 @@ export async function bootstrap({
   readFile,
   logger,
   clock = systemClock,
+  passwordHasher = createPasswordHasher(),
+  updateLimits,
 }: BootstrapOptions): Promise<Application> {
   const config = loadConfig(env, readFile);
   const log = logger ?? createLogger(config.logLevel);
@@ -82,9 +92,25 @@ export async function bootstrap({
       );
     }
 
+    const updateService = new UpdateService({
+      repositories,
+      passwordHasher,
+      clock,
+      newId: createUlidGenerator(() => clock.now(), randomBytes),
+      style: config.updateResponseStyle,
+      ...(updateLimits === undefined ? {} : { limits: updateLimits }),
+    });
     const app = createApp({
       logger: log,
       readinessChecks: [{ name: "database", check: () => void db.get("SELECT 1") }],
+      routes: [
+        createUpdateRoutes({
+          service: updateService,
+          style: config.updateResponseStyle,
+          trustedProxies: config.trustedProxies,
+          allowQueryCredentials: config.allowQueryCredentials,
+        }),
+      ],
     });
     const server = await startServer({ app, port: config.port, host: config.host, logger: log });
 

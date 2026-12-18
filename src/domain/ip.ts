@@ -247,3 +247,43 @@ function matchesPrefix(bytes: readonly number[], base: readonly number[], prefix
   const mask = (0xff << (8 - remainingBits)) & 0xff;
   return ((bytes[fullBytes] as number) & mask) === ((base[fullBytes] as number) & mask);
 }
+
+// --- CIDR ranges -------------------------------------------------------------
+
+export interface Cidr {
+  readonly network: IpAddress;
+  readonly prefix: number;
+  /** Canonical text, e.g. `172.16.0.0/12`. */
+  readonly text: string;
+}
+
+/**
+ * Parses `address/prefix`; a bare address is a single-host range (/32 or /128).
+ * Host bits after the prefix are cleared, so `10.1.2.3/8` becomes `10.0.0.0/8`.
+ */
+export function parseCidr(input: string): Cidr | null {
+  const slash = input.indexOf("/");
+  const address = parseIp(slash === -1 ? input : input.slice(0, slash));
+  if (address === null) {
+    return null;
+  }
+  const maxPrefix = address.family === 4 ? 32 : 128;
+  const prefixText = slash === -1 ? String(maxPrefix) : input.slice(slash + 1);
+  if (!/^(?:0|[1-9]\d{0,2})$/.test(prefixText) || Number(prefixText) > maxPrefix) {
+    return null;
+  }
+  const prefix = Number(prefixText);
+  const bytes = address.bytes.map((byte, index) => {
+    const bitsInByte = Math.min(Math.max(prefix - index * 8, 0), 8);
+    return byte & ((0xff << (8 - bitsInByte)) & 0xff);
+  });
+  const network = address.family === 4 ? ipv4FromBytes(bytes) : ipv6FromBytes(bytes);
+  return { network, prefix, text: `${network.text}/${prefix}` };
+}
+
+/** True if `ip` lies in `cidr`; addresses of the other family never match. */
+export function cidrContains(cidr: Cidr, ip: IpAddress): boolean {
+  return (
+    cidr.network.family === ip.family && matchesPrefix(ip.bytes, cidr.network.bytes, cidr.prefix)
+  );
+}

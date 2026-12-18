@@ -177,3 +177,14 @@ export interface SettingsRepository {
   get(key: string): string | null;
   set(key: string, value: string): void;
 }
+
+// --- credentials ---------------------------------------------------------------
+
+export interface PasswordHasher {
+  /** Returns a self-describing hash string (PHC format). */
+  hash(secret: string): Promise<string>;
+  /** False for a wrong secret or a malformed hash; never throws for bad input. */
+  verify(hash: string, secret: string): Promise<boolean>;
+  /** Does the same work as `verify` against a dummy hash, so unknown users take as long as known ones. */
+  verifyDummy(secret: string): Promise<void>;
+}

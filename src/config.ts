@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
 import { z } from "zod";
+import type { ResponseStyle } from "./domain/dyndns.js";
+import { type Cidr, parseCidr } from "./domain/ip.js";
 
 /** Raw environment, e.g. `process.env`. */
 export type Environment = Readonly<Record<string, string | undefined>>;
@@ -23,6 +25,29 @@ const envSchema = z.object({
   DDNS_LOG_RETENTION_DAYS: z.coerce.number().int().min(1).default(90),
   DDNS_BACKUP_DIR: z.string().min(1).default("data/backups"),
   DDNS_BACKUP_KEEP: z.coerce.number().int().min(0).default(7),
+  DDNS_TRUSTED_PROXIES: z
+    .string()
+    .default("")
+    .transform((value, ctx) => {
+      const cidrs: Cidr[] = [];
+      for (const entry of value
+        .split(",")
+        .map((part) => part.trim())
+        .filter((part) => part !== "")) {
+        const cidr = parseCidr(entry);
+        if (cidr === null) {
+          ctx.addIssue({
+            code: "custom",
+            message: `"${entry}" is not an IP address or CIDR range`,
+          });
+        } else {
+          cidrs.push(cidr);
+        }
+      }
+      return cidrs;
+    }),
+  DDNS_UPDATE_RESPONSE_STYLE: z.enum(["dyndns2", "legacy"]).default("dyndns2"),
+  DDNS_ALLOW_QUERY_CREDENTIALS: z.stringbool().default(false),
 });
 
 export interface Config {
@@ -37,6 +62,10 @@ export interface Config {
   readonly backupDir: string;
   /** Number of daily backups to keep; 0 disables backups. */
   readonly backupKeep: number;
+  /** Peers whose `X-Forwarded-For` header is trusted (the reverse proxy). */
+  readonly trustedProxies: readonly Cidr[];
+  readonly updateResponseStyle: ResponseStyle;
+  readonly allowQueryCredentials: boolean;
 }
 
 export class ConfigError extends Error {
@@ -109,5 +138,8 @@ export function loadConfig(env: Environment, readFile: ReadFile = defaultReadFil
     logRetentionDays: values.DDNS_LOG_RETENTION_DAYS,
     backupDir: values.DDNS_BACKUP_DIR,
     backupKeep: values.DDNS_BACKUP_KEEP,
+    trustedProxies: values.DDNS_TRUSTED_PROXIES,
+    updateResponseStyle: values.DDNS_UPDATE_RESPONSE_STYLE,
+    allowQueryCredentials: values.DDNS_ALLOW_QUERY_CREDENTIALS,
   };
 }

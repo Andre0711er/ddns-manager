@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createTestDatabase, seedHost } from "../../../../test/helpers/database.js";
+import { MissingReferenceError } from "../../../application/errors.js";
 import type { NewUpdateLogEntry } from "../../../application/ports.js";
 
 const entry = (overrides: Partial<NewUpdateLogEntry> = {}): NewUpdateLogEntry => ({
@@ -61,6 +62,14 @@ describe("SqliteUpdateLogRepository", () => {
     expect(
       repositories.updateLog.listRecent({ hostId: host.id, limit: 10 }).map((e) => e.id),
     ).toEqual([sameSecond, ids[3], ids[2], ids[0]]);
+  });
+
+  it("reports an unknown host as a missing reference", () => {
+    const { repositories } = createTestDatabase();
+
+    expect(() => repositories.updateLog.append(entry({ hostId: 99 }))).toThrow(
+      new MissingReferenceError("host 99 does not exist"),
+    );
   });
 
   it("deletes entries older than the cutoff", () => {

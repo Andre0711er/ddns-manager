@@ -81,15 +81,23 @@ Notes:
 - Repositories for users, sessions, webhooks and the audit log follow with the milestones that need them (M5, M6); their tables already exist.
 - SQLite reports `ON DELETE RESTRICT` violations with the trigger result code; the wrapper recognizes them by message.
 
-### M3 – Update API
+### M3 – Update API ✅
 
-- [ ] Routes `/update`, `/nic/update`, `/v2/update`, `/v3/update`, `/ping`, `/readyz`
-- [ ] Basic Auth against the Argon2id hash; optional query credentials (can be disabled)
-- [ ] Real-IP middleware with `DDNS_TRUSTED_PROXIES`
-- [ ] `UpdateService`: multiple hostnames, dual-stack, change only the families sent, `nochg` detection, private IPs per host
-- [ ] Update log + outbox event `host.ip_changed` in one transaction
-- [ ] Rate limits (per host/IP; backoff after `badauth`) → `abuse`
-- [ ] Compatibility test suite with real request formats (curl, FRITZ!Box, ddclient, inadyn, OpenWRT) in both response styles
+- [x] Routes `/update`, `/nic/update`, `/v2/update`, `/v3/update` (GET), legacy `/ping`; `/readyz` checks the database
+- [x] Basic Auth against Argon2id hashes (`node:crypto`, PHC format, OWASP parameters); a missing `Authorization` header gets a `401` challenge; optional query credentials (`DDNS_ALLOW_QUERY_CREDENTIALS`, off by default)
+- [x] Client address from the TCP peer; `X-Forwarded-For` only from `DDNS_TRUSTED_PROXIES`, walked from the right
+- [x] `UpdateService`: multiple hostnames, dual-stack, only the families sent change, `nochg` without event, non-public addresses rejected unless the host allows them, disabled families ignored, disabled hosts answer `nohost`
+- [x] Address change, update log entry and outbox event `host.ip_changed` in one transaction
+- [x] Rate limits (in memory, bounded to 100,000 keys per limiter): 10 failed logins per address and 15 min (IPv6 counted per /64), 30 failed logins per username and 15 min, 30 requests per host and minute → `abuse` with `Retry-After`, logged once per window; unknown users cost the same hashing work as known ones
+- [x] Compatibility test suite with real request formats (curl, FRITZ!Box, ddclient, inadyn, OpenWRT, unreplaced placeholders) in both response styles
+
+Notes:
+
+- `DDNS_TRUSTED_PROXIES` is empty by default. Behind nginx-proxy it must be set to the proxy network (e.g. `172.16.0.0/12`), otherwise every update sees the proxy's private address and is rejected.
+- A missing `Authorization` header is not counted as a failed login: clients such as ddclient only send credentials after the `401` challenge.
+- Hosts are not created through the API yet; that comes with the admin UI (M7) and the legacy import (M8).
+- The per-username limit is a trade-off: while a username is under a distributed attack, only addresses that logged in successfully for it (the last 16) are still accepted. A router whose address changes during such an attack is refused until the window ends. Generated secrets (≥ 128 bits) make the attack pointless anyway; the limit mainly protects weak passwords migrated from the Go system.
+- Concurrent updates for the same host are compared against the host as stored inside the transaction, so they never both report a change.
 
 ### M4 – Event pipeline and Hetzner
 

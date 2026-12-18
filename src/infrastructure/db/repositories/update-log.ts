@@ -1,7 +1,14 @@
 import type { Clock, NewUpdateLogEntry, UpdateLogRepository } from "../../../application/ports.js";
 import type { UpdateLogEntry, UpdateLogResult } from "../../../domain/entities.js";
 import type { Database, SqlRow } from "../database.js";
-import { integer, isoNow, nullableInteger, nullableText, text } from "./rows.js";
+import {
+  integer,
+  isoNow,
+  nullableInteger,
+  nullableText,
+  text,
+  translateConstraints,
+} from "./rows.js";
 
 function toEntry(row: SqlRow): UpdateLogEntry {
   return {
@@ -23,11 +30,16 @@ export class SqliteUpdateLogRepository implements UpdateLogRepository {
     private readonly clock: Clock,
   ) {}
 
+  /** @throws MissingReferenceError if the host does not exist (any more). */
   append(entry: NewUpdateLogEntry): UpdateLogEntry {
-    const { lastInsertRowid } = this.db.run(
-      `INSERT INTO update_log (host_id, at, result, message, sent_ipv4, sent_ipv6, caller_ip, user_agent)
-       VALUES (:hostId, :at, :result, :message, :sentIpv4, :sentIpv6, :callerIp, :userAgent)`,
-      { ...entry, at: isoNow(this.clock) },
+    const { lastInsertRowid } = translateConstraints(
+      { missingReference: `host ${entry.hostId} does not exist` },
+      () =>
+        this.db.run(
+          `INSERT INTO update_log (host_id, at, result, message, sent_ipv4, sent_ipv6, caller_ip, user_agent)
+         VALUES (:hostId, :at, :result, :message, :sentIpv4, :sentIpv6, :callerIp, :userAgent)`,
+          { ...entry, at: isoNow(this.clock) },
+        ),
     );
     return toEntry(
       this.db.get("SELECT * FROM update_log WHERE id = :id", { id: lastInsertRowid }) as SqlRow,

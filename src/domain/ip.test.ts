@@ -1,7 +1,16 @@
 import { isIP } from "node:net";
 import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { classifyIp, formatIpv6, type IpAddress, ipEquals, isPublicIp, parseIp } from "./ip.js";
+import {
+  cidrContains,
+  classifyIp,
+  formatIpv6,
+  type IpAddress,
+  ipEquals,
+  isPublicIp,
+  parseCidr,
+  parseIp,
+} from "./ip.js";
 
 function ip(text: string): IpAddress {
   const parsed = parseIp(text);
@@ -239,5 +248,61 @@ describe("classifyIp", () => {
     expect(isPublicIp(ip("2a03:4000::1"))).toBe(true);
     expect(isPublicIp(ip("192.168.0.1"))).toBe(false);
     expect(isPublicIp(ip("fd00::1"))).toBe(false);
+  });
+});
+
+describe("parseCidr", () => {
+  it.each([
+    ["172.16.0.0/12", "172.16.0.0/12"],
+    ["10.1.2.3/8", "10.0.0.0/8"],
+    ["192.168.1.77/31", "192.168.1.76/31"],
+    ["203.0.113.7", "203.0.113.7/32"],
+    ["0.0.0.0/0", "0.0.0.0/0"],
+    ["fd00::1/8", "fd00::/8"],
+    ["2001:db8:1234:5678::1/50", "2001:db8:1234:4000::/50"],
+    ["2001:db8::1", "2001:db8::1/128"],
+    ["::/0", "::/0"],
+    ["::ffff:10.0.0.1/8", "10.0.0.0/8"],
+  ])("parses %s as %s", (input, text) => {
+    expect(parseCidr(input)?.text).toBe(text);
+  });
+
+  it.each([
+    "",
+    "/8",
+    "10.0.0.0/",
+    "10.0.0.0/33",
+    "10.0.0.0/08",
+    "10.0.0.0/-1",
+    "10.0.0.0/8/8",
+    "fd00::/129",
+    "nope/8",
+    "10.0.0.0/ 8",
+  ])("rejects %j", (input) => {
+    expect(parseCidr(input)).toBeNull();
+  });
+});
+
+describe("cidrContains", () => {
+  const cidr = (text: string) => {
+    const parsed = parseCidr(text);
+    if (parsed === null) throw new Error(`test setup: ${text}`);
+    return parsed;
+  };
+
+  it.each([
+    ["172.16.0.0/12", "172.16.0.1", true],
+    ["172.16.0.0/12", "172.31.255.255", true],
+    ["172.16.0.0/12", "172.32.0.0", false],
+    ["203.0.113.7/32", "203.0.113.7", true],
+    ["203.0.113.7/32", "203.0.113.8", false],
+    ["0.0.0.0/0", "8.8.8.8", true],
+    ["0.0.0.0/0", "2001:db8::1", false],
+    ["fd00::/8", "fd12::1", true],
+    ["fd00::/8", "fe80::1", false],
+    ["::/0", "203.0.113.7", false],
+    ["10.0.0.0/8", "::ffff:10.1.1.1", true],
+  ])("%s contains %s: %s", (range, address, expected) => {
+    expect(cidrContains(cidr(range), ip(address))).toBe(expected);
   });
 });

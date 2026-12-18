@@ -14,6 +14,7 @@ import {
   type PasswordHasher,
   systemClock,
 } from "../application/ports.js";
+import { TwoFactorService } from "../application/two-factor-service.js";
 import { UserService } from "../application/user-service.js";
 import { ConfigError, type Environment, loadConfig, type ReadFile } from "../config.js";
 import {
@@ -24,6 +25,7 @@ import {
 import { createUlidGenerator } from "../domain/ulid.js";
 import { createPasswordHasher } from "../infrastructure/crypto/password.js";
 import { generatePassword } from "../infrastructure/crypto/tokens.js";
+import { totpAlgorithm } from "../infrastructure/crypto/totp.js";
 import { Database } from "../infrastructure/db/database.js";
 import { MIGRATIONS } from "../infrastructure/db/migrations/index.js";
 import { migrate } from "../infrastructure/db/migrator.js";
@@ -43,6 +45,9 @@ Commands:
       temporary password that must be changed at the first sign-in.
   user:reset-password <username>
       Replaces the password with a temporary one and ends all sessions.
+  user:reset-2fa <username>
+      Turns off two-factor sign-in of a user who lost their device (also an
+      administrator who locked themselves out) and ends all sessions.
   import-legacy <path> [--zone <domain>=<zone>]... [--provider hetzner|dry-run] [--dry-run]
       Imports hosts, CNAMEs and the update log from the database of the Go
       docker-ddns-server (opened read-only). New domains need their DNS zone,
@@ -72,7 +77,13 @@ export interface CliIo {
   readonly dnsProviders?: Partial<Record<DnsProviderName, DnsProvider>>;
 }
 
-const COMMANDS = ["user:create", "user:reset-password", "import-legacy", "dns:check"] as const;
+const COMMANDS = [
+  "user:create",
+  "user:reset-password",
+  "user:reset-2fa",
+  "import-legacy",
+  "dns:check",
+] as const;
 type Command = (typeof COMMANDS)[number];
 
 /** Runs one command; returns the process exit code. */
@@ -178,6 +189,18 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     if (user === null) {
       throw new NotFoundError(`user "${args.username}" does not exist`);
     }
+    if (args.command === "user:reset-2fa") {
+      new TwoFactorService({
+        repositories,
+        secretBox: null,
+        totp: totpAlgorithm,
+        hashRecoveryCode: null,
+        passwordHasher,
+        clock,
+      }).reset(SYSTEM, user.id);
+      io.out(`Two-factor sign-in of "${user.username}" turned off; all sessions ended.`);
+      return 0;
+    }
     const temporaryPassword = await users.resetPassword(SYSTEM, user.id);
     io.out(`Password of "${user.username}" reset; all sessions ended.`);
     io.out(`Temporary password: ${temporaryPassword}`);
@@ -273,7 +296,7 @@ type CommandArgs =
       readonly email: string | undefined;
       readonly admin: boolean;
     }
-  | { readonly command: "user:reset-password"; readonly username: string }
+  | { readonly command: "user:reset-password" | "user:reset-2fa"; readonly username: string }
   | { readonly command: "dns:check" }
   | {
       readonly command: "import-legacy";
@@ -310,7 +333,7 @@ function parseCommand(command: Command, args: readonly string[]): CommandArgs {
   if (first === undefined) {
     throw new Error(`${command} needs ${command === "import-legacy" ? "a path" : "a username"}.`);
   }
-  if (command === "user:reset-password") {
+  if (command === "user:reset-password" || command === "user:reset-2fa") {
     return { command, username: first };
   }
   if (command === "user:create") {

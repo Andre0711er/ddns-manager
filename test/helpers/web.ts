@@ -3,11 +3,13 @@ import { AuthService, type LoginLimits } from "../../src/application/auth-servic
 import { DomainService } from "../../src/application/domain-service.js";
 import { HostService } from "../../src/application/host-service.js";
 import type { WebhookRequest, WebhookResponse } from "../../src/application/ports.js";
+import { TwoFactorService } from "../../src/application/two-factor-service.js";
 import { UserService } from "../../src/application/user-service.js";
 import { WebhookService } from "../../src/application/webhook-service.js";
 import type { Role } from "../../src/domain/users.js";
 import { createSecretBox } from "../../src/infrastructure/crypto/secret-box.js";
 import { tokenService } from "../../src/infrastructure/crypto/tokens.js";
+import { createRecoveryCodeHasher, totpAlgorithm } from "../../src/infrastructure/crypto/totp.js";
 import { createApp } from "../../src/web/app.js";
 import { createAssetRoutes, loadAssets } from "../../src/web/assets.js";
 import { createAdminRoutes } from "../../src/web/routes/admin.js";
@@ -36,8 +38,18 @@ export async function createWebTest({
 } = {}) {
   const test = createTestDatabase();
   const { logger, entries } = createTestLogger();
+  const secretBox = withAppSecret ? createSecretBox("x".repeat(32)) : null;
+  const twoFactor = new TwoFactorService({
+    repositories: test.repositories,
+    secretBox,
+    totp: totpAlgorithm,
+    hashRecoveryCode: withAppSecret ? createRecoveryCodeHasher("x".repeat(32)) : null,
+    passwordHasher: fastHasher,
+    clock: test.clock,
+  });
   const auth = new AuthService({
     repositories: test.repositories,
+    secondFactor: twoFactor,
     passwordHasher: fastHasher,
     tokens: tokenService,
     clock: test.clock,
@@ -79,7 +91,7 @@ export async function createWebTest({
         return reply;
       },
     },
-    secretBox: withAppSecret ? createSecretBox("x".repeat(32)) : null,
+    secretBox,
     newSecret: () => `whsec_test${++secrets}`,
     clock: test.clock,
     newId: () => `01JFQ7Z3K2M8X4N6P9R1S${String(++ids).padStart(5, "0")}`,
@@ -91,7 +103,8 @@ export async function createWebTest({
     origin: ORIGIN,
     trustedProxies: [],
     secureCookies: secure,
-    getPeerAddress: () => "9.9.9.9",
+    // Tests choose another client address with this header (only here, never in the app).
+    getPeerAddress: (c) => c.req.header("x-test-peer") ?? "9.9.9.9",
   });
   const app: Hono = createApp({
     logger,
@@ -103,6 +116,7 @@ export async function createWebTest({
         auth,
         users,
         webhooks,
+        twoFactor,
         settings: [{ title: "Service", items: [{ label: "Public URL", value: ORIGIN }] }],
       }),
       createAdminRoutes({ ui, hosts, domains, users, baseUrl: ORIGIN }),
@@ -151,6 +165,7 @@ export async function createWebTest({
     domains,
     users,
     webhooks,
+    twoFactor,
     /** Requests the fake webhook sender received. */
     sent,
     /** Answers the fake webhook sender gives next. */

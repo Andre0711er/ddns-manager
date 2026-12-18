@@ -51,6 +51,7 @@ describe("runCli", () => {
     [["user:create", "a", "b"], "Unexpected arguments: b"],
     [["user:create", "admin", "--root"], "Unknown option '--root'"],
     [["user:reset-password"], "user:reset-password needs a username."],
+    [["user:reset-2fa"], "user:reset-2fa needs a username."],
     [["import-legacy"], "import-legacy needs a path."],
     [["import-legacy", "old.db", "--provider", "route53"], 'Unknown provider "route53"'],
     [["import-legacy", "old.db", "--zone", "dyndns.example.com"], "--zone needs <domain>=<zone>"],
@@ -129,6 +130,23 @@ describe("runCli", () => {
 
     expect(await run("user:create", "admin")).toBe(1);
     expect(err).toEqual(["Error: the username or email address is already taken"]);
+  });
+
+  it("turns off two-factor sign-in of a user", async () => {
+    const { run, out, err, env } = setup();
+    await run("user:create", "admin", "--admin");
+    const db = Database.open(env.DDNS_DATABASE_PATH);
+    db.run(
+      "UPDATE users SET totp_secret_enc = 'sealed', totp_enabled_at = '2026-12-18T09:00:00.000Z'",
+    );
+    db.close();
+    out.length = 0;
+
+    expect(await run("user:reset-2fa", "ADMIN")).toBe(0);
+    expect(out).toEqual(['Two-factor sign-in of "admin" turned off; all sessions ended.']);
+
+    expect(await run("user:reset-2fa", "admin")).toBe(1);
+    expect(err).toEqual(["Error: admin has no two-factor sign-in"]);
   });
 
   it("imports the legacy database, previews with --dry-run and can run again", async () => {

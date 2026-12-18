@@ -32,6 +32,9 @@ describe("SqliteUserRepository", () => {
       mustChangePassword: true,
       disabledAt: null,
       lastLoginAt: null,
+      totpSecretEnc: null,
+      totpEnabledAt: null,
+      totpLastStep: null,
       createdAt: "2026-12-18T09:00:00.000Z",
       updatedAt: "2026-12-18T09:00:00.000Z",
     });

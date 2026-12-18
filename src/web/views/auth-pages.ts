@@ -15,6 +15,25 @@ ${field({ name: "password", label: "Password", form: { ...form, values: {} }, ty
 </div>`;
 }
 
+/** The second step of a sign-in with two-factor sign-in. */
+export function secondFactorBody(form: FormState = emptyForm): SafeHtml {
+  return html`<div class="card">
+<h1>Two-factor sign-in</h1>
+${formError(form)}
+<form class="stack" method="post" action="/login/2fa" hx-boost="false">
+${field({
+  name: "code",
+  label: "Code",
+  form: { ...form, values: {} },
+  required: true,
+  autocomplete: "one-time-code",
+  hint: "The 6-digit code from your authenticator app, or one of your recovery codes.",
+})}
+<div class="actions"><button type="submit" class="primary">Sign in</button> <a href="/login">Start over</a></div>
+</form>
+</div>`;
+}
+
 export function passwordBody({
   csrfToken,
   forced,

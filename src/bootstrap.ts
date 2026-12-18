@@ -11,6 +11,7 @@ import {
   type WebhookQueueItem,
   type WebhookSender,
 } from "./application/ports.js";
+import { TwoFactorService } from "./application/two-factor-service.js";
 import { type UpdateLimits, UpdateService } from "./application/update-service.js";
 import { UserService } from "./application/user-service.js";
 import { VerificationGate } from "./application/verification-gate.js";
@@ -21,6 +22,7 @@ import { createUlidGenerator } from "./domain/ulid.js";
 import { createPasswordHasher } from "./infrastructure/crypto/password.js";
 import { createSecretBox } from "./infrastructure/crypto/secret-box.js";
 import { generatePassword, tokenService } from "./infrastructure/crypto/tokens.js";
+import { createRecoveryCodeHasher, totpAlgorithm } from "./infrastructure/crypto/totp.js";
 import { Database } from "./infrastructure/db/database.js";
 import { createBackupIfDue, runRetention } from "./infrastructure/db/maintenance.js";
 import { MIGRATIONS } from "./infrastructure/db/migrations/index.js";
@@ -163,6 +165,8 @@ export async function bootstrap({
     if (config.appSecret === undefined) {
       log.warn("DDNS_APP_SECRET is not set: webhooks cannot be created or delivered");
     }
+    // Webhook signing secrets and TOTP secrets are both encrypted with the app secret.
+    const secretBox = config.appSecret === undefined ? null : createSecretBox(config.appSecret);
     const webhooks = new WebhookService({
       repositories,
       sender:
@@ -171,7 +175,7 @@ export async function bootstrap({
           allowedTargets: config.webhookAllowedTargets,
           userAgent: `ddns-manager/${readVersion()}`,
         }),
-      secretBox: config.appSecret === undefined ? null : createSecretBox(config.appSecret),
+      secretBox,
       newSecret: () => generateWebhookSecret(),
       clock,
       newId,
@@ -205,10 +209,21 @@ export async function bootstrap({
 
     // One gate for the web login and the update API: both run Argon2id on the same thread pool.
     const verificationGate = new VerificationGate();
+    const twoFactor = new TwoFactorService({
+      repositories,
+      secretBox,
+      totp: totpAlgorithm,
+      hashRecoveryCode:
+        config.appSecret === undefined ? null : createRecoveryCodeHasher(config.appSecret),
+      passwordHasher,
+      clock,
+      verificationGate,
+    });
     const auth = new AuthService({
       repositories,
       passwordHasher,
       verificationGate,
+      secondFactor: twoFactor,
       tokens: tokenService,
       clock,
       logger: log,
@@ -285,6 +300,7 @@ export async function bootstrap({
           auth,
           users,
           webhooks,
+          twoFactor,
           settings: describeSettings(config, [...providers.keys()]),
         }),
         createAdminRoutes({

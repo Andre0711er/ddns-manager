@@ -9,9 +9,12 @@ import {
   AuthService,
   actorOf,
   type LoginLimits,
+  SECOND_FACTOR_ATTEMPTS,
+  SECOND_FACTOR_TTL_MS,
   TOUCH_INTERVAL_MS,
 } from "./auth-service.js";
 import { ValidationError } from "./errors.js";
+import type { SecondFactor } from "./two-factor-service.js";
 import { GATE_RETRY_AFTER_MS } from "./verification-gate.js";
 
 const PASSWORD = "correct horse battery staple";
@@ -395,5 +398,142 @@ describe("actorOf", () => {
       ip: "2606:4700:4700::1111",
     });
     expect(actorOf(signedIn, null).ip).toBeNull();
+  });
+});
+
+describe("AuthService with a second factor", () => {
+  /** A second factor that accepts "123456" (TOTP) and "recover-me" (recovery code). */
+  async function setupWithSecondFactor(
+    options: { maxChallenges?: number; limits?: Partial<LoginLimits> } = {},
+  ) {
+    const test = createTestDatabase();
+    const { logger } = createTestLogger();
+    const enabled = new Set<number>();
+    const secondFactor: SecondFactor = {
+      isEnabled: (user) => enabled.has(user.id),
+      verifyLogin: async (_user, code) =>
+        code === "123456" ? "totp" : code === "recover-me" ? "recovery" : null,
+    };
+    const auth = new AuthService({
+      repositories: test.repositories,
+      passwordHasher: fastHasher,
+      tokens: tokenService,
+      clock: test.clock,
+      logger,
+      sessions: { idleTimeoutMs: 30 * MINUTE, maxAgeMs: 12 * 60 * MINUTE },
+      secondFactor,
+      ...(options.maxChallenges === undefined ? {} : { maxChallenges: options.maxChallenges }),
+      ...(options.limits === undefined ? {} : { limits: options.limits }),
+    });
+    const user = test.repositories.users.create({
+      username: "admin",
+      email: null,
+      passwordHash: await fastHasher.hash(PASSWORD),
+      role: "admin",
+      mustChangePassword: false,
+    });
+    enabled.add(user.id);
+    const challenge = async () => {
+      const result = await auth.login({
+        login: "admin",
+        password: PASSWORD,
+        ip: ip("9.9.9.9"),
+        userAgent: "Firefox",
+      });
+      if (result.ok || result.reason !== "second_factor") throw new Error("expected a challenge");
+      return result.challenge;
+    };
+    const complete = (token: string | undefined, code: string) =>
+      auth.completeSecondFactor({
+        challenge: token,
+        code,
+        ip: ip("9.9.9.9"),
+        userAgent: "Firefox",
+      });
+    return { ...test, auth, user, enabled, challenge, complete };
+  }
+
+  it("asks for a code after the password and opens the session with it", async () => {
+    const { challenge, complete, repositories, user } = await setupWithSecondFactor();
+    const token = await challenge();
+    expect(repositories.sessions.listByUser(user.id)).toEqual([]);
+
+    const result = await complete(token, "123456");
+
+    expect(result).toMatchObject({ ok: true, user: { id: user.id } });
+    expect(repositories.auditLog.list({ limit: 1 })[0]).toMatchObject({
+      action: "auth.login",
+      diff: { secondFactor: "totp" },
+    });
+    expect(await complete(token, "123456")).toEqual({ ok: false, reason: "expired" });
+  });
+
+  it("accepts a recovery code and needs no code when two-factor sign-in is off", async () => {
+    const { challenge, complete, auth, enabled, user } = await setupWithSecondFactor();
+    expect((await complete(await challenge(), "recover-me")).ok).toBe(true);
+
+    enabled.delete(user.id);
+    expect(
+      (await auth.login({ login: "admin", password: PASSWORD, ip: null, userAgent: null })).ok,
+    ).toBe(true);
+  });
+
+  it("allows a few wrong codes, then the challenge ends", async () => {
+    const { challenge, complete } = await setupWithSecondFactor();
+    const token = await challenge();
+
+    for (let i = 1; i < SECOND_FACTOR_ATTEMPTS; i++) {
+      expect(await complete(token, "000000")).toEqual({ ok: false, reason: "invalid_code" });
+    }
+    expect(await complete(token, "000000")).toEqual({ ok: false, reason: "expired" });
+    expect(await complete(token, "123456")).toEqual({ ok: false, reason: "expired" });
+  });
+
+  it("logs a wrong code without a client address", async () => {
+    const { challenge, auth } = await setupWithSecondFactor();
+    const token = await challenge();
+
+    expect(
+      await auth.completeSecondFactor({ challenge: token, code: "x", ip: null, userAgent: null }),
+    ).toEqual({ ok: false, reason: "invalid_code" });
+  });
+
+  it("ends the challenge after its time, for unknown tokens and for disabled users", async () => {
+    const { challenge, complete, clock, repositories, user } = await setupWithSecondFactor();
+    const late = await challenge();
+    clock.advance(SECOND_FACTOR_TTL_MS);
+    expect(await complete(late, "123456")).toEqual({ ok: false, reason: "expired" });
+    expect(await complete(undefined, "123456")).toEqual({ ok: false, reason: "expired" });
+    expect(await complete("made-up", "123456")).toEqual({ ok: false, reason: "expired" });
+
+    const token = await challenge();
+    repositories.users.update(user.id, { disabledAt: "2026-12-18T09:00:00.000Z" });
+    expect(await complete(token, "123456")).toEqual({ ok: false, reason: "expired" });
+  });
+
+  it("counts wrong codes against the account limit", async () => {
+    const { challenge, complete } = await setupWithSecondFactor({
+      limits: { accountFailures: { limit: 2, windowMs: 15 * MINUTE } },
+    });
+    const first = await challenge();
+    await complete(first, "000000");
+    await complete(first, "000001");
+
+    expect(await complete(first, "123456")).toEqual({
+      ok: false,
+      reason: "rate_limited",
+      retryAfterMs: 15 * MINUTE,
+    });
+  });
+
+  it("keeps only a bounded number of pending challenges", async () => {
+    const { challenge, complete } = await setupWithSecondFactor({ maxChallenges: 2 });
+    const first = await challenge();
+    const second = await challenge();
+    const third = await challenge();
+
+    expect(await complete(first, "123456")).toEqual({ ok: false, reason: "expired" });
+    expect((await complete(third, "123456")).ok).toBe(true);
+    expect(second).not.toBe(third);
   });
 });

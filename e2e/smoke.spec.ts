@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
+import { base32Decode, totpCode, totpStep } from "../src/infrastructure/crypto/totp.js";
 import { ADMIN, INITIAL_PASSWORD, NEW_PASSWORD } from "./fixtures.js";
 
 /** WCAG 2.1 A and AA rules; the page must have no violations. */
@@ -97,5 +98,36 @@ test("an administrator sets up a host that a client then updates", async ({ page
     }
   });
 
+  await test.step("turn on two-factor sign-in and sign in with a code", async () => {
+    await page.goto("/account");
+    await page.getByRole("button", { name: "Set up two-factor sign-in" }).click();
+    await expect(page.getByRole("heading", { name: "Set up two-factor sign-in" })).toBeVisible();
+    await expectAccessible(page, "two-factor setup");
+    const key = ((await page.locator("#totp-secret").textContent()) ?? "").replace(/ /g, "");
+    await page.getByLabel("Code", { exact: true }).fill(codeAt(key, 0));
+    await page.getByLabel("Password", { exact: true }).fill(NEW_PASSWORD);
+    await page.getByRole("button", { name: "Turn on" }).click();
+    await expect(page.getByRole("heading", { name: "Recovery codes" })).toBeVisible();
+    await expectAccessible(page, "recovery codes");
+
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await page.getByLabel("Username or email").fill(ADMIN);
+    await page.getByLabel("Password", { exact: true }).fill(NEW_PASSWORD);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page).toHaveURL(/\/login\/2fa$/);
+    await expectAccessible(page, "two-factor sign-in");
+    // The setup used the current code; the next one is accepted too (clock drift window).
+    await page.getByLabel("Code", { exact: true }).fill(codeAt(key, 1));
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+    await page.goto("/account");
+    await expectAccessible(page, "profile with two-factor sign-in");
+  });
+
   expect(cspErrors).toEqual([]);
 });
+
+/** The TOTP code for `key`, `offset` periods from now. */
+function codeAt(key: string, offset: number): string {
+  return totpCode(base32Decode(key) as Buffer, totpStep(Date.now()) + offset);
+}

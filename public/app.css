@@ -459,3 +459,12 @@ details summary {
     transition: none !important;
   }
 }
+
+/* --- two-factor setup --- */
+
+.qr {
+  display: block;
+  width: 220px;
+  height: 220px;
+  max-width: 100%;
+}

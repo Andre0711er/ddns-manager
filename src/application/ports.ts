@@ -59,6 +59,38 @@ export interface UserChanges {
   readonly mustChangePassword?: boolean;
   readonly disabledAt?: string | null;
   readonly lastLoginAt?: string;
+  readonly totpSecretEnc?: string | null;
+  readonly totpEnabledAt?: string | null;
+  readonly totpLastStep?: number | null;
+}
+
+/** One-time passwords for two-factor sign-in (TOTP). */
+export interface TotpAlgorithm {
+  /** A new random secret in base32. */
+  generateSecret(): string;
+  /**
+   * The time step a code is valid for (a small window around `nowMs`), or `null`.
+   * Steps up to `afterStep` are not accepted, so a code works only once.
+   */
+  verify(secret: string, code: string, nowMs: number, afterStep: number | null): number | null;
+  /** The `otpauth://` URI for authenticator apps (and the QR code). */
+  uri(options: {
+    readonly issuer: string;
+    readonly account: string;
+    readonly secret: string;
+  }): string;
+  /** A new random recovery code, e.g. `abcde-fgh23`. */
+  generateRecoveryCode(): string;
+}
+
+/** Recovery codes for two-factor sign-in, stored as hashes; each works once. */
+export interface RecoveryCodeRepository {
+  /** Replaces all codes of the user. */
+  replace(userId: number, hashes: readonly string[]): void;
+  /** Marks an unused code as used; false if there is none with this hash. */
+  use(userId: number, codeHash: string): boolean;
+  countUnused(userId: number): number;
+  deleteByUser(userId: number): void;
 }
 
 export interface UserRepository {

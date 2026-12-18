@@ -90,6 +90,7 @@ describe("migrate", () => {
       "sync-state-zone",
       "webhook-queue",
       "audit-username",
+      "two-factor",
     ]);
     expect(tables(db)).toEqual([
       "audit_log",
@@ -97,6 +98,7 @@ describe("migrate", () => {
       "domains",
       "hosts",
       "outbox_events",
+      "recovery_codes",
       "schema_migrations",
       "sessions",
       "settings",

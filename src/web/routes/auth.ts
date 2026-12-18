@@ -1,10 +1,18 @@
 /** Sign-in, sign-out and password change. */
-import { Hono } from "hono";
-import type { AuthService } from "../../application/auth-service.js";
+import { type Context, Hono } from "hono";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import {
+  type AuthService,
+  type LoginResult,
+  SECOND_FACTOR_TTL_MS,
+} from "../../application/auth-service.js";
 import { ValidationError } from "../../application/errors.js";
 import { clearSessionCookie, readSessionToken, setSessionCookie, type WebEnv } from "../session.js";
 import { formValues, type Ui } from "../ui.js";
-import { loginBody, passwordBody } from "../views/auth-pages.js";
+import { loginBody, passwordBody, secondFactorBody } from "../views/auth-pages.js";
+
+/** Holds the challenge between password and code; only sent to /login. */
+export const SECOND_FACTOR_COOKIE = "ddns_2fa";
 
 export interface AuthRouteOptions {
   readonly auth: AuthService;
@@ -40,6 +48,16 @@ export function createAuthRoutes({
     });
     if (!result.ok) {
       const form = { values: { login }, errors: {} };
+      if (result.reason === "second_factor") {
+        setCookie(c, SECOND_FACTOR_COOKIE, result.challenge, {
+          path: "/login",
+          httpOnly: true,
+          secure: secureCookies,
+          sameSite: "Strict",
+          maxAge: SECOND_FACTOR_TTL_MS / 1000,
+        });
+        return c.redirect("/login/2fa", 303);
+      }
       if (result.reason === "rate_limited") {
         c.header("Retry-After", String(Math.ceil(result.retryAfterMs / 1000)));
         return ui.render(c, {
@@ -56,6 +74,11 @@ export function createAuthRoutes({
         body: loginBody({ ...form, formError: "Invalid username or password." }),
       });
     }
+    return signedIn(c, result);
+  });
+
+  /** Starts the session of a completed sign-in. */
+  const signedIn = (c: Context<WebEnv>, result: Extract<LoginResult, { ok: true }>) => {
     // A session from before the login never survives it (session fixation).
     const previous = c.get("auth");
     if (previous !== null) {
@@ -63,6 +86,56 @@ export function createAuthRoutes({
     }
     setSessionCookie(c, result.token, secureCookies, sessionMaxAgeMs);
     return c.redirect(result.user.mustChangePassword ? "/account/password" : "/", 303);
+  };
+
+  app.get("/login/2fa", ...ui.open, (c) => {
+    if (getCookie(c, SECOND_FACTOR_COOKIE) === undefined) {
+      return c.redirect("/login", 303);
+    }
+    return ui.render(c, { title: "Two-factor sign-in", body: secondFactorBody(), narrow: true });
+  });
+
+  app.post("/login/2fa", ...ui.openMutate, async (c) => {
+    const values = await formValues(c);
+    const result = await auth.completeSecondFactor({
+      challenge: getCookie(c, SECOND_FACTOR_COOKIE),
+      code: values["code"] ?? "",
+      ip: c.get("clientIp"),
+      userAgent: c.req.header("user-agent") ?? null,
+    });
+    if (result.ok) {
+      deleteCookie(c, SECOND_FACTOR_COOKIE, { path: "/login", secure: secureCookies });
+      return signedIn(c, result);
+    }
+    if (result.reason === "invalid_code" || result.reason === "rate_limited") {
+      if (result.reason === "rate_limited") {
+        c.header("Retry-After", String(Math.ceil(result.retryAfterMs / 1000)));
+      }
+      return ui.render(c, {
+        title: "Two-factor sign-in",
+        narrow: true,
+        status: result.reason === "rate_limited" ? 429 : 401,
+        body: secondFactorBody({
+          values: {},
+          errors: {},
+          formError:
+            result.reason === "rate_limited"
+              ? "Too many attempts. Please try again later."
+              : "Invalid code.",
+        }),
+      });
+    }
+    deleteCookie(c, SECOND_FACTOR_COOKIE, { path: "/login", secure: secureCookies });
+    return ui.render(c, {
+      title: "Sign in",
+      narrow: true,
+      status: 401,
+      body: loginBody({
+        values: {},
+        errors: {},
+        formError: "The sign-in expired or had too many wrong codes. Please sign in again.",
+      }),
+    });
   });
 
   app.post("/logout", ...ui.mutate, (c) => {

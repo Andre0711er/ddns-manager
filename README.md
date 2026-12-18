@@ -14,9 +14,10 @@ It replaces a [docker-ddns-server](https://github.com/benjaminbear/docker-ddns-s
 
 ## Quick start
 
-Requirements: Node.js 24 or newer (the Docker image uses Node.js 26).
+Requirements: Node.js 26, as pinned in `.nvmrc` (CI and the Docker image use it too). Node.js 24 works, but may differ in details such as URL/IDN handling.
 
 ```bash
+nvm use
 npm ci
 npm run dev
 ```

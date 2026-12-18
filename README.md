@@ -9,7 +9,7 @@ It replaces a [docker-ddns-server](https://github.com/benjaminbear/docker-ddns-s
 - Event-driven sync to Hetzner Cloud DNS, plus signed webhooks on every change
 - Fully unit-tested, with coverage gates enforced in CI
 
-> **Status:** milestones M0–M5 are done (foundation, domain core, persistence, update API, DNS sync to Hetzner, webhooks). Users and authentication follow in M6.
+> **Status:** milestones M0–M6 are done (foundation, domain core, persistence, update API, DNS sync to Hetzner, webhooks, users and sign-in). The admin UI follows in M7.
 > The DynDNS features follow in the next milestones, see the [implementation plan](docs/IMPLEMENTATION_PLAN.md).
 
 ## Quick start
@@ -53,6 +53,9 @@ All settings are environment variables. Each one can also be read from a file (D
 | `DDNS_HETZNER_API_TOKEN` | – | Hetzner Cloud API token with write access to the DNS zones; best passed as `DDNS_HETZNER_API_TOKEN_FILE` |
 | `DDNS_APP_SECRET` | – | At least 32 random characters; key for encrypting stored secrets. Required for webhooks; best passed as `DDNS_APP_SECRET_FILE` |
 | `DDNS_WEBHOOK_ALLOWED_TARGETS` | – | Comma-separated IPs/CIDR ranges that webhooks may reach although they are private, or over plain HTTP (e.g. an internal n8n) |
+| `DDNS_SESSION_IDLE_TIMEOUT` | `30m` | A web session ends after this long without a request |
+| `DDNS_SESSION_MAX_AGE` | `12h` | A web session ends this long after the sign-in |
+| `DDNS_INITIAL_ADMIN_USERNAME` / `DDNS_INITIAL_ADMIN_PASSWORD` | – | Creates this administrator on a start without any users; the password must be changed at the first sign-in. Best pass the password as `DDNS_INITIAL_ADMIN_PASSWORD_FILE` |
 | `DDNS_RECONCILE_INTERVAL` | `1h` | How often every zone is compared with the provider (`15m`, `1h`, `1d`, …, between `1m` and `7d`); `0` turns it off |
 
 In the Docker image, `data/` points to the `/data` volume.
@@ -80,6 +83,16 @@ Every change (a new address from the update API, later also admin changes) is wr
 - **Reconciler:** every `DDNS_RECONCILE_INTERVAL` (and at startup), each zone is read with one list call and compared with the database. Differences are fixed; records that were in sync before and changed anyway are reported as `dns.drift_detected`.
 - **Only own records:** the application only touches record sets it manages: those its hosts and CNAMEs need, plus those it wrote before. Other records in the zone are never changed. New record sets get the label `managed-by: ddns-manager`.
 - **Name mapping:** each domain names its zone, e.g. domain `dyndns.example.com` in zone `example.com` gives the record `home.dyndns` for host `home`. If the domain allows wildcards, every host and CNAME also gets `*.<name>`.
+
+## Users and sign-in
+
+The web UI (`/login`) uses accounts with the roles `admin` and `user`. Create the first administrator either with `DDNS_INITIAL_ADMIN_USERNAME`/`DDNS_INITIAL_ADMIN_PASSWORD` or on the command line:
+
+```bash
+docker compose exec ddns-manager node dist/cli/main.js user:create admin --admin
+```
+
+The command prints a temporary password that must be changed at the first sign-in. `user:reset-password <name>` replaces a forgotten password the same way. Sessions are stored server-side, end after 30 minutes without activity or 12 hours after the sign-in, and every admin action is recorded in the audit log.
 
 ## Webhooks
 

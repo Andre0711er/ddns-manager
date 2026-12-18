@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { AuthService } from "./application/auth-service.js";
 import { DnsSyncService } from "./application/dns-sync.js";
 import {
   type Clock,
@@ -9,12 +10,14 @@ import {
   type WebhookSender,
 } from "./application/ports.js";
 import { type UpdateLimits, UpdateService } from "./application/update-service.js";
+import { UserService } from "./application/user-service.js";
 import { WebhookService } from "./application/webhook-service.js";
 import { type Environment, loadConfig, type ReadFile } from "./config.js";
 import type { DnsProviderName } from "./domain/entities.js";
 import { createUlidGenerator } from "./domain/ulid.js";
 import { createPasswordHasher } from "./infrastructure/crypto/password.js";
 import { createSecretBox } from "./infrastructure/crypto/secret-box.js";
+import { generatePassword, tokenService } from "./infrastructure/crypto/tokens.js";
 import { Database } from "./infrastructure/db/database.js";
 import { createBackupIfDue, runRetention } from "./infrastructure/db/maintenance.js";
 import { MIGRATIONS } from "./infrastructure/db/migrations/index.js";
@@ -28,6 +31,7 @@ import { generateWebhookSecret } from "./infrastructure/webhooks/signature.js";
 import { startServer } from "./server.js";
 import { readVersion } from "./version.js";
 import { createApp } from "./web/app.js";
+import { createAuthRoutes } from "./web/routes/auth.js";
 import { createUpdateRoutes } from "./web/routes/update.js";
 import { OutboxDispatcher } from "./worker/outbox-dispatcher.js";
 import { QueueRunner } from "./worker/queue-runner.js";
@@ -38,6 +42,7 @@ export const RETENTION_INTERVAL_MS = 6 * HOUR_MS;
 /** A backup is taken when the newest one is older than this; checked at startup and hourly. */
 export const BACKUP_MIN_AGE_MS = 24 * HOUR_MS;
 export const BACKUP_CHECK_INTERVAL_MS = HOUR_MS;
+export const SESSION_PURGE_INTERVAL_MS = HOUR_MS;
 
 export interface BootstrapOptions {
   readonly env: Environment;
@@ -58,6 +63,8 @@ export interface Application {
   readonly logger: Logger;
   readonly repositories: Repositories;
   readonly webhooks: WebhookService;
+  readonly users: UserService;
+  readonly auth: AuthService;
   readonly address: { readonly address: string; readonly port: number };
   /** Stops the jobs, closes the HTTP server and then the database. */
   close(): Promise<void>;
@@ -186,6 +193,37 @@ export async function bootstrap({
       );
     }
 
+    const auth = new AuthService({
+      repositories,
+      passwordHasher,
+      tokens: tokenService,
+      clock,
+      logger: log,
+      sessions: { idleTimeoutMs: config.sessionIdleTimeoutMs, maxAgeMs: config.sessionMaxAgeMs },
+    });
+    const users = new UserService({
+      repositories,
+      passwordHasher,
+      newPassword: () => generatePassword(),
+      clock,
+      logger: log,
+    });
+    if (config.initialAdmin !== undefined) {
+      await users.createInitialAdmin(config.initialAdmin.username, config.initialAdmin.password);
+    } else if (repositories.users.count() === 0) {
+      log.warn(
+        "no users exist: create an administrator with `node dist/cli/main.js user:create <name> --admin` or DDNS_INITIAL_ADMIN_USERNAME/DDNS_INITIAL_ADMIN_PASSWORD",
+      );
+    }
+    jobs.push(
+      schedulePeriodic({
+        name: "sessions",
+        intervalMs: SESSION_PURGE_INTERVAL_MS,
+        logger: log,
+        run: () => auth.purgeExpiredSessions(),
+      }),
+    );
+
     const updateService = new UpdateService({
       repositories,
       passwordHasher,
@@ -204,6 +242,13 @@ export async function bootstrap({
           trustedProxies: config.trustedProxies,
           allowQueryCredentials: config.allowQueryCredentials,
         }),
+        createAuthRoutes({
+          auth,
+          origin: config.baseUrl.origin,
+          trustedProxies: config.trustedProxies,
+          secureCookies: config.baseUrl.protocol === "https:",
+          sessionMaxAgeMs: config.sessionMaxAgeMs,
+        }),
       ],
     });
     const server = await startServer({ app, port: config.port, host: config.host, logger: log });
@@ -213,6 +258,8 @@ export async function bootstrap({
       logger: log,
       repositories,
       webhooks,
+      users,
+      auth,
       address: server.address,
       // Idempotent: a second call (e.g. a second signal) waits for the first one.
       close: () => {

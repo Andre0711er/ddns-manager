@@ -8,6 +8,7 @@ import { createFakeClock } from "../test/helpers/clock.js";
 import { createFakeProvider } from "../test/helpers/dns.js";
 import { fastHasher } from "../test/helpers/hasher.js";
 import { createTestLogger } from "../test/helpers/logger.js";
+import { SYSTEM } from "./application/actor.js";
 import { bootstrap } from "./bootstrap.js";
 import { ConfigError } from "./config.js";
 import { createEvent } from "./domain/events.js";
@@ -184,7 +185,7 @@ describe("bootstrap", () => {
     });
 
     try {
-      const { webhook, secret } = app.webhooks.create({
+      const { webhook, secret } = app.webhooks.create(SYSTEM, {
         name: "receiver",
         url: `http://127.0.0.1:${port}/hook`,
         eventTypes: ["host.ip_changed"],
@@ -234,7 +235,7 @@ describe("bootstrap", () => {
         ),
       ).toBe(true);
       await vi.waitFor(() =>
-        expect(app.webhooks.deliveries(webhook.id, 10)).toEqual([
+        expect(app.webhooks.deliveries(SYSTEM, webhook.id, 10)).toEqual([
           expect.objectContaining({
             status: "delivered",
             httpStatus: 200,
@@ -246,6 +247,67 @@ describe("bootstrap", () => {
       await app.close();
       await new Promise<void>((resolve) => receiver.close(() => resolve()));
     }
+  });
+
+  it("creates the initial administrator who can sign in and must change the password", async () => {
+    const { logger, entries } = createTestLogger();
+    const env = {
+      ...baseEnv(dataDir()),
+      DDNS_BACKUP_KEEP: "0",
+      DDNS_BASE_URL: "http://127.0.0.1:8080",
+      DDNS_INITIAL_ADMIN_USERNAME: "admin",
+      DDNS_INITIAL_ADMIN_PASSWORD: "first start password",
+    };
+    const app = await bootstrap({ env, logger, passwordHasher: fastHasher });
+
+    try {
+      expect(app.repositories.users.list()).toEqual([
+        expect.objectContaining({ username: "admin", role: "admin", mustChangePassword: true }),
+      ]);
+      expect(entries).toContainEqual(
+        expect.objectContaining({ msg: "initial administrator created" }),
+      );
+
+      const base = `http://127.0.0.1:${app.address.port}`;
+      const login = await fetch(`${base}/login`, {
+        method: "POST",
+        redirect: "manual",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin: "http://127.0.0.1:8080",
+        },
+        body: "login=admin&password=first%20start%20password",
+      });
+      expect([login.status, login.headers.get("location")]).toEqual([303, "/account/password"]);
+      const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] as string;
+      expect(cookie).toMatch(/^ddns_session=/);
+      const home = await fetch(`${base}/`, { redirect: "manual", headers: { cookie } });
+      expect(home.headers.get("location")).toBe("/account/password");
+    } finally {
+      await app.close();
+    }
+
+    const again = await bootstrap({ env, logger, passwordHasher: fastHasher });
+    await again.close();
+    expect(again.repositories).toBeDefined();
+    expect(entries.filter((e) => e.msg === "initial administrator created")).toHaveLength(1);
+  });
+
+  it("lets administrators create users and stops asking for the first one", async () => {
+    const { logger, entries } = createTestLogger();
+    const env = { ...baseEnv(dataDir()), DDNS_BACKUP_KEEP: "0" };
+    const first = await bootstrap({ env, logger, passwordHasher: fastHasher });
+    const { temporaryPassword } = await first.users.create(SYSTEM, {
+      username: "ops",
+      role: "admin",
+    });
+    await first.close();
+    expect(temporaryPassword).toMatch(/^[0-9A-Za-z]{20}$/);
+
+    entries.length = 0;
+    const second = await bootstrap({ env, logger, passwordHasher: fastHasher });
+    await second.close();
+    expect(entries.some((e) => String(e.msg).startsWith("no users exist"))).toBe(false);
   });
 
   it("only logs DNS changes in dry-run mode", async () => {
@@ -323,6 +385,12 @@ describe("bootstrap", () => {
       expect.objectContaining({
         level: "warn",
         msg: "DDNS_APP_SECRET is not set: webhooks cannot be created or delivered",
+      }),
+    );
+    expect(entries).toContainEqual(
+      expect.objectContaining({
+        level: "warn",
+        msg: expect.stringMatching(/^no users exist: create an administrator/),
       }),
     );
     expect(entries).toContainEqual(

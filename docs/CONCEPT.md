@@ -303,14 +303,15 @@ interface DnsProvider {
 ### 3.8 Users, roles and authentication
 
 - **Login form** (username or email plus password), hashed with Argon2id.
-- **Sessions:** server-side in SQLite (revocable), cookie `__Host-session` (`HttpOnly`, `Secure`, `SameSite=Lax`), new session ID on login, 30 min idle timeout, 12 h absolute timeout (configurable). The profile page lists active sessions and lets you end them.
+- **Sessions:** server-side in SQLite (revocable, only the SHA-256 of the token is stored), cookie `__Host-session` (`HttpOnly`, `Secure`, `SameSite=Lax`; `ddns_session` without `Secure` for plain-HTTP development), new session ID on login, 30 min idle timeout, 12 h absolute timeout (configurable). The profile page lists active sessions and lets you end them.
+- **Passwords:** at least 12 characters, at most 256, not the username (NIST SP 800-63B, no composition rules).
 - **Roles:**
   - `admin`: everything, including users, domains, webhooks and settings
   - `user`: view and edit only their own hosts, regenerate their secrets
 - **2FA (optional):** TOTP (RFC 6238) with recovery codes.
-- **Bootstrap:** on first start without users, either via CLI (`ddns-manager user:create --admin`) or once via `DDNS_INITIAL_ADMIN_USERNAME` and `DDNS_INITIAL_ADMIN_PASSWORD_FILE`. The password must be changed on first login.
-- **Brute-force protection:** rate limit per IP and per account, progressive delay, uniform error message.
-- **CSRF:** synchronizer token per session. htmx requests send it via `<body hx-headers:inherited='{"X-CSRF-Token":"…"}'>` (htmx 4 requires the explicit `:inherited`), classic forms as a hidden field. The server checks it on every non-GET request, plus `Origin`/`Sec-Fetch-Site`.
+- **Bootstrap:** on first start without users, either via CLI (`node dist/cli/main.js user:create <name> --admin`) or once via `DDNS_INITIAL_ADMIN_USERNAME` and `DDNS_INITIAL_ADMIN_PASSWORD_FILE`. The password must be changed on first login.
+- **Brute-force protection:** rate limit per IP (IPv6 per /64) and per account (10 failures in 15 min each); addresses that signed in to the account before are exempt from the account limit, so attackers cannot lock the owner out. Uniform error message, the same hashing work for unknown users, form bodies limited to 16 KB.
+- **CSRF:** synchronizer token per session. htmx requests send it via `<body hx-headers:inherited='{"X-CSRF-Token":"…"}'>` (htmx 4 requires the explicit `:inherited`), classic forms as a hidden field. The server checks it on every non-GET request, plus `Origin`/`Sec-Fetch-Site` (at least one must be present and name our origin; this also protects the login form, which has no session yet).
 - **Audit log:** every admin action with actor, timestamp, object and a before/after diff (without secrets).
 
 **Update credentials per host**
@@ -405,6 +406,7 @@ Domains, webhooks and users are managed in the UI (database). Environment variab
 | `DDNS_BACKUP_KEEP` | `7` | Number of backups to keep; `0` disables backups |
 | `DDNS_UPDATE_RESPONSE_STYLE` | `dyndns2` \| `legacy` | Response format of the update API |
 | `DDNS_SESSION_IDLE_TIMEOUT` | `30m` | Session timeout |
+| `DDNS_SESSION_MAX_AGE` | `12h` | Absolute session lifetime |
 | `DDNS_LOG_LEVEL` | `info` | pino log level |
 | `DDNS_INITIAL_ADMIN_USERNAME` / `…_PASSWORD_FILE` | – | Only effective while no users exist |
 

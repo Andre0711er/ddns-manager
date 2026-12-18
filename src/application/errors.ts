@@ -58,6 +58,14 @@ export class WebhookSendError extends Error {
   }
 }
 
+/** The actor may not do this. */
+export class ForbiddenError extends Error {
+  constructor(message = "you are not allowed to do this", options?: ErrorOptions) {
+    super(message, options);
+    this.name = "ForbiddenError";
+  }
+}
+
 /** A value the caller supplied is not acceptable; the message says why. */
 export class ValidationError extends Error {
   constructor(message: string, options?: ErrorOptions) {

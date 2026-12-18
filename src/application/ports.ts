@@ -4,20 +4,24 @@
  * Repository calls are synchronous and can be combined in one transaction.
  */
 import type {
+  AuditEntry,
   Cname,
   DeliveryStatus,
   DnsProviderName,
   Host,
   ManagedDomain,
+  Session,
   SyncState,
   SyncStatus,
   UpdateLogEntry,
+  User,
   Webhook,
   WebhookDelivery,
 } from "../domain/entities.js";
 import type { AnyDomainEvent } from "../domain/events.js";
 import type { IpAddress } from "../domain/ip.js";
 import type { RecordSet, RecordType } from "../domain/records.js";
+import type { Role } from "../domain/users.js";
 
 export interface Clock {
   /** Milliseconds since the epoch. */
@@ -35,6 +39,70 @@ export interface ServiceLogger {
 /** Runs `fn` atomically: all repository changes inside commit together or not at all. */
 export interface TransactionRunner {
   transaction<T>(fn: () => T): T;
+}
+
+// --- users, sessions, audit ----------------------------------------------------
+
+export interface NewUser {
+  readonly username: string;
+  readonly email: string | null;
+  readonly passwordHash: string;
+  readonly role: Role;
+  readonly mustChangePassword: boolean;
+}
+
+export interface UserChanges {
+  readonly email?: string | null;
+  readonly passwordHash?: string;
+  readonly role?: Role;
+  readonly mustChangePassword?: boolean;
+  readonly disabledAt?: string | null;
+  readonly lastLoginAt?: string;
+}
+
+export interface UserRepository {
+  /** @throws DuplicateError if the username or email is taken. */
+  create(user: NewUser): User;
+  findById(id: number): User | null;
+  /** By username or email, case-insensitive. */
+  findByLogin(login: string): User | null;
+  list(): User[];
+  count(): number;
+  /** Active (not disabled) administrators. */
+  countActiveAdmins(): number;
+  /** @throws NotFoundError, DuplicateError */
+  update(id: number, changes: UserChanges): User;
+  /** Deletes the user and their sessions; their hosts lose the owner. */
+  delete(id: number): boolean;
+}
+
+export interface NewSession {
+  readonly idHash: string;
+  readonly userId: number;
+  readonly csrfToken: string;
+  readonly expiresAt: string;
+  readonly ip: string | null;
+  readonly userAgent: string | null;
+}
+
+export interface SessionRepository {
+  create(session: NewSession): Session;
+  findByIdHash(idHash: string): Session | null;
+  listByUser(userId: number): Session[];
+  touch(idHash: string): void;
+  delete(idHash: string): boolean;
+  /** Ends all sessions of a user, optionally except one; returns how many ended. */
+  deleteByUser(userId: number, exceptIdHash?: string): number;
+  /** Removes sessions past their absolute end or idle since before `idleCutoff` (ISO). */
+  deleteExpired(idleCutoff: string): number;
+}
+
+export type NewAuditEntry = Omit<AuditEntry, "id" | "at">;
+
+export interface AuditLogRepository {
+  append(entry: NewAuditEntry): AuditEntry;
+  /** Newest first. */
+  list(options: { readonly limit: number; readonly offset?: number }): AuditEntry[];
 }
 
 // --- domains -------------------------------------------------------------------
@@ -337,6 +405,14 @@ export interface DnsProvider {
 export interface SettingsRepository {
   get(key: string): string | null;
   set(key: string, value: string): void;
+}
+
+// --- tokens --------------------------------------------------------------------
+
+/** Session tokens: random values and the hash that is stored instead of them. */
+export interface TokenService {
+  generate(): string;
+  hash(token: string): string;
 }
 
 // --- credentials ---------------------------------------------------------------

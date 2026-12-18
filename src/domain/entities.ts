@@ -1,6 +1,50 @@
 /** Persisted entities as the application sees them. Timestamps are ISO 8601 UTC strings. */
 import type { IpAddress } from "./ip.js";
 import type { RecordType } from "./records.js";
+import type { Role } from "./users.js";
+
+export interface User {
+  readonly id: number;
+  /** Lower case, unique. */
+  readonly username: string;
+  readonly email: string | null;
+  readonly passwordHash: string;
+  readonly role: Role;
+  /** Set for a new account or after a reset; the user must choose a password first. */
+  readonly mustChangePassword: boolean;
+  readonly disabledAt: string | null;
+  readonly lastLoginAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface Session {
+  /** SHA-256 of the session token; the token itself is only in the cookie. */
+  readonly idHash: string;
+  readonly userId: number;
+  readonly csrfToken: string;
+  readonly createdAt: string;
+  readonly lastSeenAt: string;
+  /** Absolute end of the session. */
+  readonly expiresAt: string;
+  readonly ip: string | null;
+  readonly userAgent: string | null;
+}
+
+export interface AuditEntry {
+  readonly id: number;
+  /** `null` for system actions or a deleted user. */
+  readonly userId: number | null;
+  /** e.g. `user.created`, `auth.login` */
+  readonly action: string;
+  /** e.g. `user`, `webhook` */
+  readonly entity: string;
+  readonly entityId: string | null;
+  /** Changed fields as `{ field: { old, new } }`, never secrets. */
+  readonly diff: Readonly<Record<string, unknown>> | null;
+  readonly at: string;
+  readonly ip: string | null;
+}
 
 export type DnsProviderName = "hetzner" | "dry-run";
 

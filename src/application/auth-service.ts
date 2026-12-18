@@ -1,0 +1,298 @@
+/**
+ * Sign-in for the web UI: password login with rate limits, server-side
+ * sessions with idle and absolute timeouts, logout and password changes.
+ */
+import type { Session, User } from "../domain/entities.js";
+import type { IpAddress } from "../domain/ip.js";
+import { passwordProblem } from "../domain/users.js";
+import { type Actor, audit, type UserActor } from "./actor.js";
+import { ValidationError } from "./errors.js";
+import type {
+  AuditLogRepository,
+  Clock,
+  PasswordHasher,
+  ServiceLogger,
+  SessionRepository,
+  TokenService,
+  TransactionRunner,
+  UserRepository,
+} from "./ports.js";
+import { FixedWindowRateLimiter, type RateLimit } from "./rate-limiter.js";
+import { callerKey } from "./update-service.js";
+
+export interface SessionSettings {
+  /** A session ends after this long without a request. */
+  readonly idleTimeoutMs: number;
+  /** A session ends this long after the login, however active it is. */
+  readonly maxAgeMs: number;
+}
+
+export interface LoginLimits {
+  /** Failed logins per caller address (IPv6: per /64). */
+  readonly addressFailures: RateLimit;
+  /** Failed logins per account (or login name); addresses that signed in to it before are exempt. */
+  readonly accountFailures: RateLimit;
+}
+
+export const DEFAULT_LOGIN_LIMITS: LoginLimits = {
+  addressFailures: { limit: 10, windowMs: 15 * 60_000 },
+  accountFailures: { limit: 10, windowMs: 15 * 60_000 },
+};
+
+/** Addresses remembered per account as "has signed in successfully". */
+const MAX_KNOWN_ADDRESSES_PER_ACCOUNT = 16;
+
+/** `last_seen_at` is written at most this often, not on every request. */
+export const TOUCH_INTERVAL_MS = 60_000;
+
+export interface AuthServiceDependencies {
+  readonly repositories: TransactionRunner & {
+    readonly users: UserRepository;
+    readonly sessions: SessionRepository;
+    readonly auditLog: AuditLogRepository;
+  };
+  readonly passwordHasher: PasswordHasher;
+  readonly tokens: TokenService;
+  readonly clock: Clock;
+  readonly logger: ServiceLogger;
+  readonly sessions: SessionSettings;
+  readonly limits?: Partial<LoginLimits>;
+}
+
+export interface LoginAttempt {
+  /** Username or email address. */
+  readonly login: string;
+  readonly password: string;
+  readonly ip: IpAddress | null;
+  readonly userAgent: string | null;
+}
+
+export type LoginResult =
+  | {
+      readonly ok: true;
+      /** Goes into the cookie; only its hash is stored. */
+      readonly token: string;
+      readonly session: Session;
+      readonly user: User;
+    }
+  | { readonly ok: false; readonly reason: "invalid" }
+  | { readonly ok: false; readonly reason: "rate_limited"; readonly retryAfterMs: number };
+
+export interface Authenticated {
+  readonly user: User;
+  readonly session: Session;
+}
+
+/** The actor for a signed-in user. */
+export function actorOf({ user }: Authenticated, ip: IpAddress | null): UserActor {
+  return {
+    kind: "user",
+    userId: user.id,
+    username: user.username,
+    role: user.role,
+    ip: ip?.text ?? null,
+  };
+}
+
+export class AuthService {
+  readonly #deps: AuthServiceDependencies;
+  readonly #addressFailures: FixedWindowRateLimiter;
+  readonly #accountFailures: FixedWindowRateLimiter;
+  /** Per account, the addresses (IPv6: /64) that signed in successfully, newest last. */
+  readonly #knownAddresses = new Map<string, string[]>();
+
+  constructor(dependencies: AuthServiceDependencies) {
+    this.#deps = dependencies;
+    const limits = { ...DEFAULT_LOGIN_LIMITS, ...dependencies.limits };
+    this.#addressFailures = new FixedWindowRateLimiter(limits.addressFailures, dependencies.clock);
+    this.#accountFailures = new FixedWindowRateLimiter(limits.accountFailures, dependencies.clock);
+  }
+
+  /**
+   * Checks the credentials and opens a new session. Every failure looks the
+   * same to the caller, whether the user exists, is disabled or typed a wrong
+   * password; unknown users cost the same hashing work as known ones.
+   */
+  async login(attempt: LoginAttempt): Promise<LoginResult> {
+    const { users, sessions, auditLog } = this.#deps.repositories;
+    const addressKey = callerKey(attempt.ip);
+    const login = attempt.login.trim().toLowerCase();
+    const user = login === "" ? null : users.findByLogin(login);
+    // Counted per account (whether it was named by username or email), and
+    // per name for logins that match no account.
+    const accountKey = user === null ? `name:${login}` : `user:${user.id}`;
+
+    const blocked = (limiter: FixedWindowRateLimiter, key: string, exempt: boolean) => {
+      const decision = limiter.check(key);
+      if (decision.allowed || exempt) {
+        return null;
+      }
+      if (limiter.claimReport(key)) {
+        this.#deps.logger.warn({ ip: attempt.ip?.text ?? null }, "login rate limit reached");
+      }
+      return { ok: false, reason: "rate_limited", retryAfterMs: decision.retryAfterMs } as const;
+    };
+    // Addresses that signed in to the account before stay allowed while the
+    // account is under attack, so an attacker cannot lock its owner out.
+    const known = this.#knownAddresses.get(accountKey)?.includes(addressKey) ?? false;
+    const refusal =
+      blocked(this.#addressFailures, addressKey, false) ??
+      blocked(this.#accountFailures, accountKey, known);
+    if (refusal !== null) {
+      return refusal;
+    }
+
+    let valid = false;
+    if (user !== null && user.disabledAt === null) {
+      valid = await this.#deps.passwordHasher.verify(user.passwordHash, attempt.password);
+    } else {
+      await this.#deps.passwordHasher.verifyDummy(attempt.password);
+    }
+    if (!valid || user === null) {
+      this.#addressFailures.hit(addressKey);
+      this.#accountFailures.hit(accountKey);
+      this.#deps.logger.warn({ ip: attempt.ip?.text ?? null }, "login failed");
+      return { ok: false, reason: "invalid" };
+    }
+
+    this.#rememberAddress(accountKey, addressKey);
+    const token = this.#deps.tokens.generate();
+    const now = this.#deps.clock.now();
+    const session = this.#deps.repositories.transaction(() => {
+      users.update(user.id, { lastLoginAt: new Date(now).toISOString() });
+      const created = sessions.create({
+        idHash: this.#deps.tokens.hash(token),
+        userId: user.id,
+        csrfToken: this.#deps.tokens.generate(),
+        expiresAt: new Date(now + this.#deps.sessions.maxAgeMs).toISOString(),
+        ip: attempt.ip?.text ?? null,
+        userAgent: attempt.userAgent,
+      });
+      audit(
+        auditLog,
+        actorOf({ user, session: created }, attempt.ip),
+        "auth.login",
+        "user",
+        user.id,
+      );
+      return created;
+    });
+    this.#deps.logger.info({ userId: user.id }, "login");
+    return { ok: true, token, session, user: users.findById(user.id) as User };
+  }
+
+  /**
+   * The user and session for a session token, or `null` if the session does
+   * not exist, has expired (idle or absolute) or the user is disabled.
+   * Expired sessions are deleted on the way.
+   */
+  authenticate(token: string | undefined): Authenticated | null {
+    if (token === undefined || token === "") {
+      return null;
+    }
+    const { users, sessions } = this.#deps.repositories;
+    const session = sessions.findByIdHash(this.#deps.tokens.hash(token));
+    if (session === null) {
+      return null;
+    }
+    const now = this.#deps.clock.now();
+    const idleSince = now - Date.parse(session.lastSeenAt);
+    const user = users.findById(session.userId);
+    if (
+      Date.parse(session.expiresAt) <= now ||
+      idleSince > this.#deps.sessions.idleTimeoutMs ||
+      user === null ||
+      user.disabledAt !== null
+    ) {
+      sessions.delete(session.idHash);
+      return null;
+    }
+    if (idleSince >= TOUCH_INTERVAL_MS) {
+      sessions.touch(session.idHash);
+    }
+    return { user, session };
+  }
+
+  /** Ends the session of this token (if any). */
+  logout(token: string | undefined, actor: Actor): void {
+    if (token === undefined || token === "") {
+      return;
+    }
+    const { sessions, auditLog } = this.#deps.repositories;
+    const idHash = this.#deps.tokens.hash(token);
+    const session = sessions.findByIdHash(idHash);
+    if (session === null) {
+      return;
+    }
+    this.#deps.repositories.transaction(() => {
+      sessions.delete(idHash);
+      audit(auditLog, actor, "auth.logout", "user", session.userId);
+    });
+  }
+
+  /**
+   * Sets a new password for the signed-in user, clears a forced change and
+   * ends all of their other sessions.
+   * @throws ValidationError
+   */
+  async changePassword(
+    auth: Authenticated,
+    currentPassword: string,
+    newPassword: string,
+    ip: IpAddress | null,
+  ): Promise<void> {
+    const { users, sessions, auditLog } = this.#deps.repositories;
+    const accountKey = `password:${auth.user.id}`;
+    if (!this.#accountFailures.check(accountKey).allowed) {
+      throw new ValidationError("too many attempts, try again later");
+    }
+    if (!(await this.#deps.passwordHasher.verify(auth.user.passwordHash, currentPassword))) {
+      this.#accountFailures.hit(accountKey);
+      throw new ValidationError("the current password is wrong");
+    }
+    const problem =
+      newPassword === currentPassword
+        ? "the new password must differ from the current one"
+        : passwordProblem(newPassword, auth.user.username);
+    if (problem !== null) {
+      throw new ValidationError(problem);
+    }
+    const passwordHash = await this.#deps.passwordHasher.hash(newPassword);
+    this.#deps.repositories.transaction(() => {
+      users.update(auth.user.id, { passwordHash, mustChangePassword: false });
+      sessions.deleteByUser(auth.user.id, auth.session.idHash);
+      audit(auditLog, actorOf(auth, ip), "user.password_changed", "user", auth.user.id);
+    });
+  }
+
+  /** The signed-in user's sessions, newest activity first. */
+  sessionsOf(auth: Authenticated): Session[] {
+    return this.#deps.repositories.sessions.listByUser(auth.user.id);
+  }
+
+  /** Ends one of the user's own sessions; false if it is not theirs or does not exist. */
+  revokeSession(auth: Authenticated, idHash: string, ip: IpAddress | null): boolean {
+    const { sessions, auditLog } = this.#deps.repositories;
+    const session = sessions.findByIdHash(idHash);
+    if (session === null || session.userId !== auth.user.id) {
+      return false;
+    }
+    this.#deps.repositories.transaction(() => {
+      sessions.delete(idHash);
+      audit(auditLog, actorOf(auth, ip), "auth.session_revoked", "user", auth.user.id);
+    });
+    return true;
+  }
+
+  #rememberAddress(accountKey: string, addressKey: string): void {
+    const known = (this.#knownAddresses.get(accountKey) ?? []).filter((key) => key !== addressKey);
+    known.push(addressKey);
+    this.#knownAddresses.set(accountKey, known.slice(-MAX_KNOWN_ADDRESSES_PER_ACCOUNT));
+  }
+
+  /** Removes sessions that have ended; returns how many. */
+  purgeExpiredSessions(): number {
+    const cutoff = new Date(this.#deps.clock.now() - this.#deps.sessions.idleTimeoutMs);
+    return this.#deps.repositories.sessions.deleteExpired(cutoff.toISOString());
+  }
+}

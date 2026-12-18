@@ -5,6 +5,7 @@
 import type { Webhook, WebhookDelivery } from "../domain/entities.js";
 import { type AnyDomainEvent, createEvent, EVENT_TYPES, type EventType } from "../domain/events.js";
 import type { IdGenerator } from "../domain/ulid.js";
+import { type Actor, audit, type Diff, diffFields, requireAdmin } from "./actor.js";
 import {
   MissingReferenceError,
   NotFoundError,
@@ -12,6 +13,7 @@ import {
   WebhookSendError,
 } from "./errors.js";
 import type {
+  AuditLogRepository,
   Clock,
   EventHandler,
   NewWebhookDelivery,
@@ -50,6 +52,7 @@ export interface WebhookServiceDependencies {
     readonly webhookDeliveries: WebhookDeliveryRepository;
     readonly webhookQueue: WebhookQueueRepository;
     readonly outbox: OutboxRepository;
+    readonly auditLog: AuditLogRepository;
   };
   readonly sender: WebhookSender;
   /** `null` when DDNS_APP_SECRET is not set: webhooks can then not be created or delivered. */
@@ -60,6 +63,11 @@ export interface WebhookServiceDependencies {
   readonly logger: ServiceLogger;
   /** Called after events were queued, e.g. to wake the delivery worker. */
   readonly onQueued?: () => void;
+}
+
+/** Scheme, host and port of a URL; paths and queries of webhook URLs often carry tokens. */
+function originOf(url: string): string {
+  return new URL(url).origin;
 }
 
 export function subscribes(webhook: Webhook, type: EventType): boolean {
@@ -77,75 +85,132 @@ export class WebhookService {
     this.#deps = dependencies;
   }
 
-  list(): Webhook[] {
+  /** All endpoints. @throws ForbiddenError (admins only) */
+  list(actor: Actor): Webhook[] {
+    requireAdmin(actor);
     return this.#deps.repositories.webhooks.list();
   }
 
-  /** @throws NotFoundError */
-  get(id: number): Webhook {
-    const webhook = this.#deps.repositories.webhooks.findById(id);
-    if (webhook === null) {
-      throw new NotFoundError(`webhook ${id} does not exist`);
-    }
-    return webhook;
+  /** @throws ForbiddenError, NotFoundError */
+  get(actor: Actor, id: number): Webhook {
+    requireAdmin(actor);
+    return this.#find(id);
   }
 
   /**
    * Creates an endpoint with a new signing secret. The secret is returned only
    * here (and by `rotateSecret`); afterwards it is stored encrypted.
-   * @throws ValidationError
+   * @throws ForbiddenError, ValidationError
    */
-  create(input: WebhookInput): { readonly webhook: Webhook; readonly secret: string } {
+  create(
+    actor: Actor,
+    input: WebhookInput,
+  ): { readonly webhook: Webhook; readonly secret: string } {
+    requireAdmin(actor);
     const box = this.#box();
     const secret = this.#deps.newSecret();
-    const webhook = this.#deps.repositories.webhooks.create({
+    const fields = {
       name: this.#name(input.name),
       url: this.#url(input.url),
       eventTypes: this.#eventTypes(input.eventTypes),
       active: input.active ?? true,
-      secretEnc: box.seal(secret, SECRET_CONTEXT),
+    };
+    const { webhooks, auditLog } = this.#deps.repositories;
+    const webhook = this.#deps.repositories.transaction(() => {
+      const created = webhooks.create({ ...fields, secretEnc: box.seal(secret, SECRET_CONTEXT) });
+      audit(auditLog, actor, "webhook.created", "webhook", created.id, {
+        name: created.name,
+        target: originOf(created.url),
+        eventTypes: created.eventTypes,
+        active: created.active,
+      });
+      return created;
     });
-    // Only the origin: paths and queries of webhook URLs often carry tokens.
     this.#deps.logger.info(
-      { webhookId: webhook.id, target: new URL(webhook.url).origin },
+      { webhookId: webhook.id, target: originOf(webhook.url) },
       "webhook created",
     );
     return { webhook, secret };
   }
 
-  /** @throws NotFoundError, ValidationError */
-  update(id: number, changes: Partial<WebhookInput>): Webhook {
-    this.get(id);
-    return this.#deps.repositories.webhooks.update(id, {
+  /** @throws ForbiddenError, NotFoundError, ValidationError */
+  update(actor: Actor, id: number, changes: Partial<WebhookInput>): Webhook {
+    requireAdmin(actor);
+    const current = this.#find(id);
+    const fields = {
       ...(changes.name === undefined ? {} : { name: this.#name(changes.name) }),
       ...(changes.url === undefined ? {} : { url: this.#url(changes.url) }),
       ...(changes.eventTypes === undefined
         ? {}
         : { eventTypes: this.#eventTypes(changes.eventTypes) }),
       ...(changes.active === undefined ? {} : { active: changes.active }),
+    };
+    const { webhooks, auditLog } = this.#deps.repositories;
+    return this.#deps.repositories.transaction(() => {
+      const updated = webhooks.update(id, fields);
+      const summary = (webhook: Webhook) => ({
+        ...webhook,
+        eventTypes: webhook.eventTypes.join(","),
+      });
+      const diff: Diff = {
+        ...diffFields(summary(current), summary(updated), ["name", "eventTypes", "active"]),
+      };
+      if (current.url !== updated.url) {
+        // Only the origins: the full URL may carry a token.
+        diff["url"] = { old: originOf(current.url), new: originOf(updated.url) };
+      }
+      if (Object.keys(diff).length > 0) {
+        audit(auditLog, actor, "webhook.updated", "webhook", id, diff);
+      }
+      return updated;
     });
   }
 
-  /** Replaces the signing secret and returns the new one. @throws NotFoundError, ValidationError */
-  rotateSecret(id: number): string {
+  /**
+   * Replaces the signing secret and returns the new one.
+   * @throws ForbiddenError, NotFoundError, ValidationError
+   */
+  rotateSecret(actor: Actor, id: number): string {
+    requireAdmin(actor);
     const box = this.#box();
-    this.get(id);
+    this.#find(id);
     const secret = this.#deps.newSecret();
-    this.#deps.repositories.webhooks.update(id, { secretEnc: box.seal(secret, SECRET_CONTEXT) });
+    const { webhooks, auditLog } = this.#deps.repositories;
+    this.#deps.repositories.transaction(() => {
+      webhooks.update(id, { secretEnc: box.seal(secret, SECRET_CONTEXT) });
+      audit(auditLog, actor, "webhook.secret_rotated", "webhook", id);
+    });
     return secret;
   }
 
-  delete(id: number): boolean {
-    return this.#deps.repositories.webhooks.delete(id);
+  /** @throws ForbiddenError */
+  delete(actor: Actor, id: number): boolean {
+    requireAdmin(actor);
+    const current = this.#deps.repositories.webhooks.findById(id);
+    if (current === null) {
+      return false;
+    }
+    const { webhooks, auditLog } = this.#deps.repositories;
+    return this.#deps.repositories.transaction(() => {
+      webhooks.delete(id);
+      audit(auditLog, actor, "webhook.deleted", "webhook", id, { name: current.name });
+      return true;
+    });
   }
 
-  deliveries(id: number, limit: number): WebhookDelivery[] {
+  /** @throws ForbiddenError */
+  deliveries(actor: Actor, id: number, limit: number): WebhookDelivery[] {
+    requireAdmin(actor);
     return this.#deps.repositories.webhookDeliveries.listByWebhook(id, limit);
   }
 
-  /** Sends a `webhook.test` event to this endpoint only, even if it is inactive. */
-  async sendTest(id: number, signal?: AbortSignal): Promise<WebhookDelivery> {
-    const webhook = this.get(id);
+  /**
+   * Sends a `webhook.test` event to this endpoint only, even if it is inactive.
+   * @throws ForbiddenError, NotFoundError
+   */
+  async sendTest(actor: Actor, id: number, signal?: AbortSignal): Promise<WebhookDelivery> {
+    requireAdmin(actor);
+    const webhook = this.#find(id);
     const { repositories } = this.#deps;
     const event = createEvent(
       "webhook.test",
@@ -160,14 +225,28 @@ export class WebhookService {
     return this.#deliveredOrGone(webhook, await this.#deliver(webhook, event, signal));
   }
 
-  /** Sends a stored event to this endpoint again. @throws NotFoundError */
-  async redeliver(id: number, eventId: string, signal?: AbortSignal): Promise<WebhookDelivery> {
-    const webhook = this.get(id);
+  /** Sends a stored event to this endpoint again. @throws ForbiddenError, NotFoundError */
+  async redeliver(
+    actor: Actor,
+    id: number,
+    eventId: string,
+    signal?: AbortSignal,
+  ): Promise<WebhookDelivery> {
+    requireAdmin(actor);
+    const webhook = this.#find(id);
     const event = this.#deps.repositories.outbox.findEvent(eventId);
     if (event === null) {
       throw new NotFoundError(`event ${eventId} does not exist (any more)`);
     }
     return this.#deliveredOrGone(webhook, await this.#deliver(webhook, event, signal));
+  }
+
+  #find(id: number): Webhook {
+    const webhook = this.#deps.repositories.webhooks.findById(id);
+    if (webhook === null) {
+      throw new NotFoundError(`webhook ${id} does not exist`);
+    }
+    return webhook;
   }
 
   /**

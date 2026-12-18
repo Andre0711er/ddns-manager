@@ -5,7 +5,8 @@ import type { Webhook } from "../domain/entities.js";
 import { type AnyDomainEvent, createEvent } from "../domain/events.js";
 import { createUlidGenerator } from "../domain/ulid.js";
 import { createSecretBox } from "../infrastructure/crypto/secret-box.js";
-import { NotFoundError, ValidationError, WebhookSendError } from "./errors.js";
+import { SYSTEM, type UserActor } from "./actor.js";
+import { ForbiddenError, NotFoundError, ValidationError, WebhookSendError } from "./errors.js";
 import type { WebhookQueueItem, WebhookRequest, WebhookResponse, WebhookSender } from "./ports.js";
 import { GIVE_UP_AFTER_MS } from "./retry-policy.js";
 import {
@@ -85,7 +86,7 @@ function setup({ withSecretBox = true } = {}) {
     return event;
   };
   const hook = (overrides: Partial<{ name: string; eventTypes: string[]; active: boolean }> = {}) =>
-    service.create({
+    service.create(SYSTEM, {
       name: overrides.name ?? "n8n",
       url: `https://hooks.example.com/${overrides.name ?? "n8n"}`,
       eventTypes: overrides.eventTypes ?? ["host.ip_changed"],
@@ -120,7 +121,7 @@ describe("WebhookService management", () => {
   it("creates a webhook with an encrypted secret it returns once", () => {
     const { service, box, entries, repositories } = setup();
 
-    const { webhook, secret } = service.create({
+    const { webhook, secret } = service.create(SYSTEM, {
       name: "  n8n  ",
       url: " https://n8n.example.com/webhook/ddns ",
       eventTypes: ["host.ip_changed", "sync.failed", "host.ip_changed"],
@@ -135,8 +136,8 @@ describe("WebhookService management", () => {
     });
     expect(webhook.secretEnc).not.toContain(secret);
     expect(box.open(webhook.secretEnc, "webhook-secret")).toBe(secret);
-    expect(service.get(webhook.id)).toEqual(webhook);
-    expect(service.list()).toEqual([webhook]);
+    expect(service.get(SYSTEM, webhook.id)).toEqual(webhook);
+    expect(service.list(SYSTEM)).toEqual([webhook]);
     expect(repositories.webhooks.findById(webhook.id)).toEqual(webhook);
     expect(entries).toContainEqual(
       expect.objectContaining({
@@ -151,7 +152,7 @@ describe("WebhookService management", () => {
   it("collapses a subscription to everything into *", () => {
     const { service } = setup();
 
-    const { webhook } = service.create({
+    const { webhook } = service.create(SYSTEM, {
       name: "all",
       url: "https://hooks.example.com/all",
       eventTypes: ["sync.failed", ALL_EVENTS],
@@ -178,14 +179,14 @@ describe("WebhookService management", () => {
     const { service } = setup();
 
     expect(() =>
-      service.create({
+      service.create(SYSTEM, {
         name: "n8n",
         url: "https://hooks.example.com/",
         eventTypes: ["host.ip_changed"],
         ...input,
       }),
     ).toThrow(new ValidationError(message));
-    expect(service.list()).toEqual([]);
+    expect(service.list(SYSTEM)).toEqual([]);
   });
 
   it("refuses to manage secrets without DDNS_APP_SECRET", () => {
@@ -193,7 +194,7 @@ describe("WebhookService management", () => {
     const message = "webhooks need DDNS_APP_SECRET to be set";
 
     expect(() =>
-      service.create({ name: "n8n", url: "https://hooks.example.com/", eventTypes: ["*"] }),
+      service.create(SYSTEM, { name: "n8n", url: "https://hooks.example.com/", eventTypes: ["*"] }),
     ).toThrow(new ValidationError(message));
 
     const existing = repositories.webhooks.create({
@@ -203,7 +204,7 @@ describe("WebhookService management", () => {
       active: true,
       secretEnc: "v1.x.y",
     });
-    expect(() => service.rotateSecret(existing.id)).toThrow(message);
+    expect(() => service.rotateSecret(SYSTEM, existing.id)).toThrow(message);
   });
 
   it("updates the given fields with the same validation", () => {
@@ -211,13 +212,13 @@ describe("WebhookService management", () => {
     const webhook = hook();
     clock.advance(1000);
 
-    expect(service.update(webhook.id, { active: false })).toMatchObject({
+    expect(service.update(SYSTEM, webhook.id, { active: false })).toMatchObject({
       active: false,
       name: "n8n",
       eventTypes: ["host.ip_changed"],
     });
     expect(
-      service.update(webhook.id, {
+      service.update(SYSTEM, webhook.id, {
         name: " renamed ",
         url: "https://hooks.example.com/new",
         eventTypes: ["*"],
@@ -228,8 +229,10 @@ describe("WebhookService management", () => {
       eventTypes: ["*"],
       secretEnc: webhook.secretEnc,
     });
-    expect(() => service.update(webhook.id, { url: "https://blocked/" })).toThrow(ValidationError);
-    expect(() => service.update(99, { active: true })).toThrow(
+    expect(() => service.update(SYSTEM, webhook.id, { url: "https://blocked/" })).toThrow(
+      ValidationError,
+    );
+    expect(() => service.update(SYSTEM, 99, { active: true })).toThrow(
       new NotFoundError("webhook 99 does not exist"),
     );
   });
@@ -238,20 +241,20 @@ describe("WebhookService management", () => {
     const { service, hook, box } = setup();
     const webhook = hook();
 
-    const secret = service.rotateSecret(webhook.id);
+    const secret = service.rotateSecret(SYSTEM, webhook.id);
 
-    expect(box.open(service.get(webhook.id).secretEnc, "webhook-secret")).toBe(secret);
-    expect(service.get(webhook.id).secretEnc).not.toBe(webhook.secretEnc);
-    expect(() => service.rotateSecret(99)).toThrow(NotFoundError);
+    expect(box.open(service.get(SYSTEM, webhook.id).secretEnc, "webhook-secret")).toBe(secret);
+    expect(service.get(SYSTEM, webhook.id).secretEnc).not.toBe(webhook.secretEnc);
+    expect(() => service.rotateSecret(SYSTEM, 99)).toThrow(NotFoundError);
   });
 
   it("deletes webhooks", () => {
     const { service, hook } = setup();
     const webhook = hook();
 
-    expect(service.delete(webhook.id)).toBe(true);
-    expect(service.delete(webhook.id)).toBe(false);
-    expect(() => service.get(webhook.id)).toThrow(NotFoundError);
+    expect(service.delete(SYSTEM, webhook.id)).toBe(true);
+    expect(service.delete(SYSTEM, webhook.id)).toBe(false);
+    expect(() => service.get(SYSTEM, webhook.id)).toThrow(NotFoundError);
   });
 });
 
@@ -320,7 +323,7 @@ describe("WebhookService.handler", () => {
       newId: () => "01JFQ7Z3K2M8X4N6P9R1S5T7V0",
       logger: createTestLogger().logger,
     });
-    service.create({ name: "all", url: "https://hooks.example.com/", eventTypes: ["*"] });
+    service.create(SYSTEM, { name: "all", url: "https://hooks.example.com/", eventTypes: ["*"] });
     const event = createEvent(
       "sync.failed",
       {
@@ -357,7 +360,7 @@ describe("WebhookService.deliverQueued", () => {
         secret: box.open(webhook.secretEnc, "webhook-secret"),
       },
     ]);
-    expect(service.deliveries(webhook.id, 10)).toEqual([
+    expect(service.deliveries(SYSTEM, webhook.id, 10)).toEqual([
       expect.objectContaining({
         eventId: event.id,
         attempt: 1,
@@ -399,7 +402,7 @@ describe("WebhookService.deliverQueued", () => {
       lastError: "timed out after 10000 ms",
       nextAttemptAt: "2026-12-18T09:00:30.000Z",
     });
-    expect(service.deliveries(webhook.id, 10).map((d) => [d.attempt, d.error])).toEqual([
+    expect(service.deliveries(SYSTEM, webhook.id, 10).map((d) => [d.attempt, d.error])).toEqual([
       [2, "timed out after 10000 ms"],
       [1, null],
     ]);
@@ -430,7 +433,7 @@ describe("WebhookService.deliverQueued", () => {
     const { service, hook, ipChanged, deliverOnce, sent, signal } = setup();
     const webhook = hook();
     const event = ipChanged();
-    service.update(webhook.id, { active: false });
+    service.update(SYSTEM, webhook.id, { active: false });
 
     expect(await deliverOnce(webhook, event)).toMatchObject({
       state: "given_up",
@@ -521,7 +524,7 @@ describe("WebhookService.deliverQueued", () => {
     reply(reason);
 
     await expect(deliverOnce(webhook, event)).rejects.toBe(reason);
-    expect(service.deliveries(webhook.id, 10)).toEqual([]);
+    expect(service.deliveries(SYSTEM, webhook.id, 10)).toEqual([]);
     expect(repositories.webhookQueue.find(webhook.id, event.id)).toMatchObject({
       state: "pending",
       attempts: 0,
@@ -535,7 +538,7 @@ describe("WebhookService.sendTest and redeliver", () => {
     const webhook = hook({ active: false });
     hook({ name: "other", eventTypes: ["*"] });
 
-    const delivery = await service.sendTest(webhook.id);
+    const delivery = await service.sendTest(SYSTEM, webhook.id);
 
     expect(sent).toHaveLength(1);
     expect(JSON.parse(sent[0]?.body as string)).toMatchObject({
@@ -545,7 +548,7 @@ describe("WebhookService.sendTest and redeliver", () => {
     expect(delivery).toMatchObject({ webhookId: webhook.id, status: "delivered", attempt: 1 });
     expect(repositories.outbox.findDue(10)).toEqual([]);
     expect(repositories.outbox.findEvent(delivery.eventId)?.type).toBe("webhook.test");
-    await expect(service.sendTest(99)).rejects.toThrow(NotFoundError);
+    await expect(service.sendTest(SYSTEM, 99)).rejects.toThrow(NotFoundError);
   });
 
   it("redelivers a stored event", async () => {
@@ -554,14 +557,14 @@ describe("WebhookService.sendTest and redeliver", () => {
     const event = ipChanged();
     await deliverOnce(webhook, event);
 
-    const delivery = await service.redeliver(webhook.id, event.id, signal);
+    const delivery = await service.redeliver(SYSTEM, webhook.id, event.id, signal);
 
     expect(sent.map((r) => r.messageId)).toEqual([event.id, event.id]);
     expect(delivery).toMatchObject({ attempt: 2, status: "delivered" });
-    await expect(service.redeliver(webhook.id, "evt_gone")).rejects.toThrow(
+    await expect(service.redeliver(SYSTEM, webhook.id, "evt_gone")).rejects.toThrow(
       new NotFoundError("event evt_gone does not exist (any more)"),
     );
-    await expect(service.redeliver(99, event.id)).rejects.toThrow(NotFoundError);
+    await expect(service.redeliver(SYSTEM, 99, event.id)).rejects.toThrow(NotFoundError);
   });
 
   it("reports a webhook deleted during a test delivery", async () => {
@@ -569,8 +572,83 @@ describe("WebhookService.sendTest and redeliver", () => {
     const webhook = hook();
     whileSending(() => repositories.webhooks.delete(webhook.id));
 
-    await expect(service.sendTest(webhook.id)).rejects.toThrow(
+    await expect(service.sendTest(SYSTEM, webhook.id)).rejects.toThrow(
       new NotFoundError(`webhook ${webhook.id} was deleted during the delivery`),
     );
+  });
+});
+
+describe("WebhookService authorization and audit", () => {
+  it("is for administrators only", async () => {
+    const { service, hook } = setup();
+    const webhook = hook();
+    const user: UserActor = { kind: "user", userId: 1, username: "u", role: "user", ip: null };
+    const input = { name: "x", url: "https://hooks.example.com/", eventTypes: ["*"] };
+
+    expect(() => service.list(user)).toThrow(ForbiddenError);
+    expect(() => service.get(user, webhook.id)).toThrow(ForbiddenError);
+    expect(() => service.create(user, input)).toThrow(ForbiddenError);
+    expect(() => service.update(user, webhook.id, { active: false })).toThrow(ForbiddenError);
+    expect(() => service.rotateSecret(user, webhook.id)).toThrow(ForbiddenError);
+    expect(() => service.delete(user, webhook.id)).toThrow(ForbiddenError);
+    expect(() => service.deliveries(user, webhook.id, 10)).toThrow(ForbiddenError);
+    await expect(service.sendTest(user, webhook.id)).rejects.toThrow(ForbiddenError);
+    await expect(service.redeliver(user, webhook.id, "evt_x")).rejects.toThrow(ForbiddenError);
+  });
+
+  it("records changes without secrets, paths or queries", () => {
+    const { service, repositories } = setup();
+    const admin = repositories.users.create({
+      username: "admin",
+      email: null,
+      passwordHash: "$x",
+      role: "admin",
+      mustChangePassword: false,
+    });
+    const actor: UserActor = {
+      kind: "user",
+      userId: admin.id,
+      username: "admin",
+      role: "admin",
+      ip: "9.9.9.9",
+    };
+
+    const { webhook, secret } = service.create(actor, {
+      name: "n8n",
+      url: "https://n8n.example.com/webhook/secret-token?key=abc",
+      eventTypes: ["host.ip_changed"],
+    });
+    service.update(actor, webhook.id, { name: "n8n", active: true });
+    service.update(actor, webhook.id, {
+      name: "renamed",
+      url: "https://n8n.example.com/webhook/other-token",
+      eventTypes: ["*"],
+    });
+    service.rotateSecret(actor, webhook.id);
+    expect(service.delete(actor, webhook.id)).toBe(true);
+    expect(service.delete(actor, webhook.id)).toBe(false);
+
+    const entries = repositories.auditLog.list({ limit: 10 }).reverse();
+    expect(entries.map((e) => [e.action, e.userId, e.ip])).toEqual([
+      ["webhook.created", admin.id, "9.9.9.9"],
+      ["webhook.updated", admin.id, "9.9.9.9"],
+      ["webhook.secret_rotated", admin.id, "9.9.9.9"],
+      ["webhook.deleted", admin.id, "9.9.9.9"],
+    ]);
+    expect(entries[0]?.diff).toEqual({
+      name: "n8n",
+      target: "https://n8n.example.com",
+      eventTypes: ["host.ip_changed"],
+      active: true,
+    });
+    expect(entries[1]?.diff).toEqual({
+      name: { old: "n8n", new: "renamed" },
+      eventTypes: { old: "host.ip_changed", new: "*" },
+      url: { old: "https://n8n.example.com", new: "https://n8n.example.com" },
+    });
+    const text = JSON.stringify(entries);
+    expect(text).not.toContain("secret-token");
+    expect(text).not.toContain("other-token");
+    expect(text).not.toContain(secret);
   });
 });

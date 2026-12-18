@@ -38,6 +38,9 @@ describe("loadConfig", () => {
       reconcileIntervalMs: 3_600_000,
       appSecret: undefined,
       webhookAllowedTargets: [],
+      sessionIdleTimeoutMs: 1_800_000,
+      sessionMaxAgeMs: 43_200_000,
+      initialAdmin: undefined,
     });
   });
 
@@ -198,6 +201,47 @@ describe("loadConfig", () => {
       "DDNS_APP_SECRET: must have at least 32 characters",
       'DDNS_WEBHOOK_ALLOWED_TARGETS: "n8n.internal" is not an IP address or CIDR range',
     ]);
+  });
+
+  it("parses the session and initial admin options", () => {
+    const config = loadConfig(
+      {
+        DDNS_SESSION_IDLE_TIMEOUT: "15m",
+        DDNS_SESSION_MAX_AGE: "8h",
+        DDNS_INITIAL_ADMIN_USERNAME: " admin ",
+        DDNS_INITIAL_ADMIN_PASSWORD_FILE: "/run/secrets/admin_password",
+      },
+      () => "first-start-password\n",
+    );
+
+    expect(config.sessionIdleTimeoutMs).toBe(900_000);
+    expect(config.sessionMaxAgeMs).toBe(28_800_000);
+    expect(config.initialAdmin).toEqual({ username: "admin", password: "first-start-password" });
+  });
+
+  it.each([
+    [
+      { DDNS_INITIAL_ADMIN_USERNAME: "admin" },
+      "DDNS_INITIAL_ADMIN_USERNAME and DDNS_INITIAL_ADMIN_PASSWORD must be set together",
+    ],
+    [
+      { DDNS_INITIAL_ADMIN_PASSWORD: "secret" },
+      "DDNS_INITIAL_ADMIN_USERNAME and DDNS_INITIAL_ADMIN_PASSWORD must be set together",
+    ],
+    [
+      { DDNS_SESSION_IDLE_TIMEOUT: "0" },
+      "DDNS_SESSION_IDLE_TIMEOUT and DDNS_SESSION_MAX_AGE cannot be turned off",
+    ],
+    [
+      { DDNS_SESSION_MAX_AGE: "0" },
+      "DDNS_SESSION_IDLE_TIMEOUT and DDNS_SESSION_MAX_AGE cannot be turned off",
+    ],
+    [
+      { DDNS_SESSION_IDLE_TIMEOUT: "2h", DDNS_SESSION_MAX_AGE: "1h" },
+      "DDNS_SESSION_IDLE_TIMEOUT must not be longer than DDNS_SESSION_MAX_AGE",
+    ],
+  ])("rejects %j", (env, issue) => {
+    expect(configError(() => loadConfig(env, noFiles)).issues).toEqual([issue]);
   });
 
   it("reports every invalid trusted proxy", () => {
